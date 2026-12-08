@@ -97,7 +97,7 @@ impl Process for BookmarkCommandProcess {
 
 impl InteractiveProcess for BookmarkCommandProcess {
     #[instrument(skip_all)]
-    fn into_component(
+    async fn into_component(
         self,
         config: Config,
         service: IntelliShellService,

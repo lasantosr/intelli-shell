@@ -88,7 +88,7 @@ impl Process for ImportItemsProcess {
 }
 
 impl InteractiveProcess for ImportItemsProcess {
-    fn into_component(
+    async fn into_component(
         self,
         config: Config,
         service: IntelliShellService,

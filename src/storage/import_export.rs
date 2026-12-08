@@ -3,6 +3,7 @@ use std::pin::pin;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use regex::Regex;
+use rusqlite::{Statement, ToSql, Transaction, params_from_iter};
 use tokio::sync::mpsc;
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::instrument;
@@ -42,11 +43,10 @@ impl SqliteStorage {
         });
 
         // Determine which tables to import into based on the `workspace` flag
-        let commands_table = if workspace { "workspace_command" } else { "command" };
-        let completions_table = if workspace {
-            "workspace_variable_completion"
+        let target = if workspace {
+            ImportTarget::Workspace { workspace_path: None }
         } else {
-            "variable_completion"
+            ImportTarget::User
         };
 
         self.client
@@ -54,149 +54,74 @@ impl SqliteStorage {
                 let mut stats = ImportStats::default();
                 let tx = conn.transaction()?;
 
-                let mut cmd_stmt = if overwrite {
-                    tx.prepare(&format!(
-                        r#"INSERT INTO {commands_table} (
-                            id,
-                            category,
-                            source,
-                            alias,
-                            cmd,
-                            flat_cmd,
-                            description,
-                            flat_description,
-                            tags,
-                            created_at
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                        ON CONFLICT (cmd) DO UPDATE SET
-                            alias = COALESCE(excluded.alias, alias),
-                            cmd = excluded.cmd,
-                            flat_cmd = excluded.flat_cmd,
-                            description = COALESCE(excluded.description, description),
-                            flat_description = COALESCE(excluded.flat_description, flat_description),
-                            tags = COALESCE(excluded.tags, tags),
-                            updated_at = excluded.created_at
-                        RETURNING updated_at;"#
-                    ))?
-                } else {
-                    tx.prepare(&format!(
-                        r#"INSERT OR IGNORE INTO {commands_table} (
-                            id,
-                            category,
-                            source,
-                            alias,
-                            cmd,
-                            flat_cmd,
-                            description,
-                            flat_description,
-                            tags,
-                            created_at
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                        RETURNING updated_at;"#,
-                    ))?
-                };
-
-                let mut cmp_stmt = if overwrite {
-                    tx.prepare(&format!(
-                        r#"INSERT INTO {completions_table} (
-                            id,
-                            source,
-                            root_cmd,
-                            flat_root_cmd,
-                            variable,
-                            flat_variable,
-                            suggestions_provider,
-                            created_at
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                        ON CONFLICT (flat_root_cmd, flat_variable) DO UPDATE SET
-                            source = excluded.source,
-                            root_cmd = excluded.root_cmd,
-                            flat_root_cmd = excluded.flat_root_cmd,
-                            variable = excluded.variable,
-                            flat_variable = excluded.flat_variable,
-                            suggestions_provider = excluded.suggestions_provider,
-                            updated_at = excluded.created_at
-                        RETURNING updated_at;"#
-                    ))?
-                } else {
-                    tx.prepare(&format!(
-                        r#"INSERT OR IGNORE INTO {completions_table} (
-                            id,
-                            source,
-                            root_cmd,
-                            flat_root_cmd,
-                            variable,
-                            flat_variable,
-                            suggestions_provider,
-                            created_at
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                        RETURNING updated_at;"#,
-                    ))?
-                };
+                let mut cmd_stmt = prepare_command_insert_stmt(&tx, &target, overwrite)?;
+                let mut cmp_stmt = prepare_completion_insert_stmt(&tx, &target, overwrite)?;
 
                 // Process items from the channel
                 while let Some(item_result) = rx.blocking_recv() {
                     match item_result? {
                         ImportExportItem::Command(command) => {
-                            tracing::trace!("Importing a {commands_table}: {}", command.cmd);
-                            let mut rows = cmd_stmt.query((
-                                &command.id,
-                                &command.category,
-                                &command.source,
-                                &command.alias,
-                                &command.cmd,
-                                &command.flat_cmd,
-                                &command.description,
-                                &command.flat_description,
-                                serde_json::to_value(&command.tags)?,
-                                &command.created_at,
-                            ))?;
-                            match rows.next()? {
-                                // No row returned, this happens only when overwrite = false, meaning it was skipped
-                                None => stats.commands_skipped += 1,
-                                // When a row is returned (can happen on both paths)
-                                Some(r) => {
-                                    let updated_at = r.get::<_, Option<DateTime<Utc>>>(0)?;
-                                    match updated_at {
-                                        // If there's no update date, it's a new insert
-                                        None => stats.commands_imported += 1,
-                                        // If it has a value, it was updated
-                                        Some(_) => stats.commands_updated += 1,
-                                    }
-                                }
-                            }
+                            execute_command_insert(&mut cmd_stmt, &command, &target, &mut stats)?;
                         }
                         ImportExportItem::Completion(completion) => {
-                            tracing::trace!("Importing a {completions_table}: {completion}");
-                            let mut rows = cmp_stmt.query((
-                                &completion.id,
-                                &completion.source,
-                                &completion.root_cmd,
-                                &completion.flat_root_cmd,
-                                &completion.variable,
-                                &completion.flat_variable,
-                                &completion.suggestions_provider,
-                                &completion.created_at,
-                            ))?;
-                            match rows.next()? {
-                                // No row returned, this happens only when overwrite = false, meaning it was skipped
-                                None => stats.completions_skipped += 1,
-                                // When a row is returned (can happen on both paths)
-                                Some(r) => {
-                                    let updated_at = r.get::<_, Option<DateTime<Utc>>>(0)?;
-                                    match updated_at {
-                                        // If there's no update date, it's a new insert
-                                        None => stats.completions_imported += 1,
-                                        // If it has a value, it was updated
-                                        Some(_) => stats.completions_updated += 1,
-                                    }
-                                }
-                            }
+                            execute_completion_insert(&mut cmp_stmt, &completion, &target, &mut stats)?;
                         }
                     }
                 }
 
                 drop(cmd_stmt);
+                drop(cmp_stmt);
+                tx.commit()?;
+                Ok(stats)
+            })
+            .await
+    }
+
+    /// Imports workspace commands into `workspace_command`, tagging each row with its `workspace_path`
+    /// (`None` for global scope `~/.intellishell` and `/etc/.intellishell`).
+    #[instrument(skip_all)]
+    pub async fn import_workspace_commands(
+        &self,
+        commands: Vec<Command>,
+        workspace_path: Option<String>,
+    ) -> Result<ImportStats> {
+        let target = ImportTarget::Workspace { workspace_path };
+        self.client
+            .conn_mut(move |conn| {
+                let mut stats = ImportStats::default();
+                let tx = conn.transaction()?;
+                let mut cmd_stmt = prepare_command_insert_stmt(&tx, &target, false)?;
+
+                for command in commands {
+                    execute_command_insert(&mut cmd_stmt, &command, &target, &mut stats)?;
+                }
+
+                drop(cmd_stmt);
+                tx.commit()?;
+                Ok(stats)
+            })
+            .await
+    }
+
+    /// Imports workspace completions into `workspace_variable_completion`, tagging each row with its `workspace_path`
+    /// (`None` for global scope `~/.intellishell` and `/etc/.intellishell`).
+    #[instrument(skip_all)]
+    pub async fn import_workspace_completions(
+        &self,
+        completions: Vec<VariableCompletion>,
+        workspace_path: Option<String>,
+    ) -> Result<ImportStats> {
+        let target = ImportTarget::Workspace { workspace_path };
+        self.client
+            .conn_mut(move |conn| {
+                let mut stats = ImportStats::default();
+                let tx = conn.transaction()?;
+                let mut cmp_stmt = prepare_completion_insert_stmt(&tx, &target, false)?;
+
+                for completion in completions {
+                    execute_completion_insert(&mut cmp_stmt, &completion, &target, &mut stats)?;
+                }
+
                 drop(cmp_stmt);
                 tx.commit()?;
                 Ok(stats)
@@ -233,7 +158,8 @@ impl SqliteStorage {
                             flat_description,
                             tags,
                             created_at,
-                            updated_at
+                            updated_at,
+                            CAST(NULL AS TEXT) AS workspace_path
                         FROM command
                         WHERE category = ?1",
                     );
@@ -331,6 +257,217 @@ impl SqliteStorage {
             })
             .await
     }
+}
+
+enum ImportTarget {
+    User,
+    Workspace { workspace_path: Option<String> },
+}
+
+impl ImportTarget {
+    fn commands_table(&self) -> &'static str {
+        match self {
+            Self::User => "command",
+            Self::Workspace { .. } => "workspace_command",
+        }
+    }
+
+    fn completions_table(&self) -> &'static str {
+        match self {
+            Self::User => "variable_completion",
+            Self::Workspace { .. } => "workspace_variable_completion",
+        }
+    }
+
+    fn workspace_path(&self) -> Option<&Option<String>> {
+        match self {
+            Self::User => None,
+            Self::Workspace { workspace_path } => Some(workspace_path),
+        }
+    }
+}
+
+enum ImportRowOutcome {
+    Skipped,
+    Imported,
+    Updated,
+}
+
+fn classify_import_row(mut rows: rusqlite::Rows<'_>) -> Result<ImportRowOutcome> {
+    match rows.next()? {
+        // No row returned, this happens only when overwrite = false, meaning it was skipped
+        None => Ok(ImportRowOutcome::Skipped),
+        // When a row is returned (can happen on both paths)
+        Some(r) => match r.get::<_, Option<DateTime<Utc>>>(0)? {
+            // If there's no update date, it's a new insert
+            None => Ok(ImportRowOutcome::Imported),
+            // If it has a value, it was updated
+            Some(_) => Ok(ImportRowOutcome::Updated),
+        },
+    }
+}
+
+fn prepare_command_insert_stmt<'a>(
+    tx: &'a Transaction<'_>,
+    target: &ImportTarget,
+    overwrite: bool,
+) -> Result<Statement<'a>> {
+    let table = target.commands_table();
+    let (extra_col, extra_val) = if target.workspace_path().is_some() {
+        (", workspace_path", ", ?11")
+    } else {
+        ("", "")
+    };
+    let conflict_target = match target {
+        ImportTarget::User => "(cmd)",
+        ImportTarget::Workspace { .. } => "(cmd, COALESCE(workspace_path, ''))",
+    };
+    let (insert_verb, on_conflict) = if overwrite {
+        (
+            "INSERT",
+            format!(
+                r#"ON CONFLICT {conflict_target} DO UPDATE SET
+                    alias = COALESCE(excluded.alias, alias),
+                    cmd = excluded.cmd,
+                    flat_cmd = excluded.flat_cmd,
+                    description = COALESCE(excluded.description, description),
+                    flat_description = COALESCE(excluded.flat_description, flat_description),
+                    tags = COALESCE(excluded.tags, tags),
+                    updated_at = excluded.created_at"#
+            ),
+        )
+    } else {
+        ("INSERT OR IGNORE", String::new())
+    };
+    let query = format!(
+        r#"{insert_verb} INTO {table} (
+            id,
+            category,
+            source,
+            alias,
+            cmd,
+            flat_cmd,
+            description,
+            flat_description,
+            tags,
+            created_at{extra_col}
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10{extra_val})
+        {on_conflict}
+        RETURNING updated_at;"#
+    );
+    tracing::trace!("Preparing command import statement:\n{query}");
+    Ok(tx.prepare(&query)?)
+}
+
+fn prepare_completion_insert_stmt<'a>(
+    tx: &'a Transaction<'_>,
+    target: &ImportTarget,
+    overwrite: bool,
+) -> Result<Statement<'a>> {
+    let table = target.completions_table();
+    let (extra_col, extra_val) = if target.workspace_path().is_some() {
+        (", workspace_path", ", ?9")
+    } else {
+        ("", "")
+    };
+    let conflict_target = match target {
+        ImportTarget::User => "(flat_root_cmd, flat_variable)",
+        ImportTarget::Workspace { .. } => "(flat_root_cmd, flat_variable, COALESCE(workspace_path, ''))",
+    };
+    let (insert_verb, on_conflict) = if overwrite {
+        (
+            "INSERT",
+            format!(
+                r#"ON CONFLICT {conflict_target} DO UPDATE SET
+                    source = excluded.source,
+                    root_cmd = excluded.root_cmd,
+                    flat_root_cmd = excluded.flat_root_cmd,
+                    variable = excluded.variable,
+                    flat_variable = excluded.flat_variable,
+                    suggestions_provider = excluded.suggestions_provider,
+                    updated_at = excluded.created_at"#
+            ),
+        )
+    } else {
+        ("INSERT OR IGNORE", String::new())
+    };
+    let query = format!(
+        r#"{insert_verb} INTO {table} (
+            id,
+            source,
+            root_cmd,
+            flat_root_cmd,
+            variable,
+            flat_variable,
+            suggestions_provider,
+            created_at{extra_col}
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8{extra_val})
+        {on_conflict}
+        RETURNING updated_at;"#
+    );
+    tracing::trace!("Preparing completion import statement:\n{query}");
+    Ok(tx.prepare(&query)?)
+}
+
+fn execute_command_insert(
+    stmt: &mut Statement<'_>,
+    command: &Command,
+    target: &ImportTarget,
+    stats: &mut ImportStats,
+) -> Result<()> {
+    tracing::trace!("Importing a {}: {}", target.commands_table(), command.cmd);
+    let tags_json = serde_json::to_value(&command.tags)?;
+    let mut params: Vec<&dyn ToSql> = vec![
+        &command.id,
+        &command.category,
+        &command.source,
+        &command.alias,
+        &command.cmd,
+        &command.flat_cmd,
+        &command.description,
+        &command.flat_description,
+        &tags_json,
+        &command.created_at,
+    ];
+    if let Some(ws_path) = target.workspace_path() {
+        params.push(ws_path);
+    }
+    let rows = stmt.query(params_from_iter(params))?;
+    match classify_import_row(rows)? {
+        ImportRowOutcome::Skipped => stats.commands_skipped += 1,
+        ImportRowOutcome::Imported => stats.commands_imported += 1,
+        ImportRowOutcome::Updated => stats.commands_updated += 1,
+    }
+    Ok(())
+}
+
+fn execute_completion_insert(
+    stmt: &mut Statement<'_>,
+    completion: &VariableCompletion,
+    target: &ImportTarget,
+    stats: &mut ImportStats,
+) -> Result<()> {
+    tracing::trace!("Importing a {}: {completion}", target.completions_table());
+    let mut params: Vec<&dyn ToSql> = vec![
+        &completion.id,
+        &completion.source,
+        &completion.root_cmd,
+        &completion.flat_root_cmd,
+        &completion.variable,
+        &completion.flat_variable,
+        &completion.suggestions_provider,
+        &completion.created_at,
+    ];
+    if let Some(ws_path) = target.workspace_path() {
+        params.push(ws_path);
+    }
+    let rows = stmt.query(params_from_iter(params))?;
+    match classify_import_row(rows)? {
+        ImportRowOutcome::Skipped => stats.completions_skipped += 1,
+        ImportRowOutcome::Imported => stats.completions_imported += 1,
+        ImportRowOutcome::Updated => stats.completions_updated += 1,
+    }
+    Ok(())
 }
 
 #[cfg(test)]

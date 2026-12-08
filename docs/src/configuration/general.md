@@ -63,6 +63,20 @@ a compact, inline view or an immersive, full-screen experience.
 {{#include ../../../default_config.toml:inline}}
 ```
 
+## Workspace Trust
+
+The `trusted_paths` setting defines an ordered list of glob patterns for workspace paths whose dynamic completions are
+automatically trusted without prompting.
+
+- Rules are evaluated top-to-bottom and the **last matching rule wins**.
+- Prefix a pattern with `!` to negate auto-trust so matching paths fall back to SQLite trust records or the
+  interactive prompt (useful for excluding subdirectories inside a broader `**` rule).
+- Workspace paths are canonicalized before matching.
+
+```toml
+{{#include ../../../default_config.toml:trusted_paths}}
+```
+
 ## TUI Settings
 
 The `[tui]` section configures the underlying interactive Terminal User Interface (TUI) options.

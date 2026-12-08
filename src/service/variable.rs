@@ -83,6 +83,11 @@ impl IntelliShellService {
         if !missing.is_empty() { Err(missing) } else { Ok(output) }
     }
 
+    /// Looks up the workspace source path for a raw command string if it comes from a workspace file
+    pub async fn find_workspace_path_for_cmd(&self, cmd: &str) -> Result<Option<String>> {
+        self.storage.find_workspace_path_for_cmd(cmd).await
+    }
+
     /// Searches suggestions for the given variable
     #[instrument(skip_all)]
     #[allow(clippy::type_complexity)]
@@ -92,6 +97,7 @@ impl IntelliShellService {
         variable: &Variable,
         previous_values: Option<Vec<String>>,
         context: BTreeMap<String, String>,
+        workspace_source: Option<&str>,
     ) -> Result<(
         Vec<(u8, VariableSuggestion, f64)>,
         Option<impl Stream<Item = (f64, Result<Vec<String>, String>)> + use<>>,
@@ -220,7 +226,7 @@ impl IntelliShellService {
         // Find and stream completions for the variable, which might be slow for network related completions
         let completions = self
             .storage
-            .get_completions_for(flat_root_cmd, variable.flat_names.clone())
+            .get_completions_for(flat_root_cmd, variable.flat_names.clone(), workspace_source)
             .await?;
         let completion_stream = if !completions.is_empty() {
             let completion_points = self.tuning.variables.completion.points as f64;

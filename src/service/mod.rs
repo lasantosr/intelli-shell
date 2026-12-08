@@ -1,12 +1,13 @@
 use std::{
     collections::HashSet,
-    env,
+    env, fs,
     path::{Path, PathBuf},
+    pin::pin,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
-use directories::BaseDirs;
+use futures_util::StreamExt;
 use semver::Version;
 use tokio::fs::File;
 use tracing::instrument;
@@ -29,10 +30,10 @@ pub(crate) static CURRENT_VERSION: LazyLock<Version> =
 use crate::{
     config::{AiConfig, SearchTuning},
     errors::Result,
-    model::{CATEGORY_WORKSPACE, SOURCE_WORKSPACE},
-    service::import::parse_import_items,
+    model::{CATEGORY_WORKSPACE, ImportExportItem, SOURCE_WORKSPACE},
+    service::{import::parse_import_items, trust::WorkspaceTrustResolution},
     storage::SqliteStorage,
-    utils::get_working_dir,
+    utils::{get_working_dir, home_intellishell_path, is_implicit_global_location, system_intellishell_path},
 };
 
 mod ai;
@@ -41,6 +42,7 @@ mod completion;
 mod export;
 mod import;
 mod release;
+mod trust;
 mod variable;
 mod version;
 
@@ -51,6 +53,7 @@ pub use ai::AiFixProgress;
 pub use completion::{FORBIDDEN_COMPLETION_ROOT_CMD_CHARS, FORBIDDEN_COMPLETION_VARIABLE_CHARS};
 #[cfg(feature = "tldr")]
 pub use tldr::{RepoStatus, TldrFetchProgress};
+pub use trust::{PendingWorkspaceTrust, TrustDecision};
 
 /// Service for managing user commands in IntelliShell
 #[derive(Clone)]
@@ -93,127 +96,255 @@ impl IntelliShellService {
     ///
     /// Search order:
     /// 1. Local workspace: searches upward from current directory until `.git` or filesystem root
-    /// 2. Home directory: `~/.intellishell` (file or directory)
-    /// 3. System-wide: `/etc/.intellishell` (Unix) or `C:\ProgramData\.intellishell` (Windows)
+    /// 2. Home directory: `~/.intellishell` (file or directory, implicitly trusted and global scope)
+    /// 3. System-wide: `/etc/.intellishell` (Unix) or `C:\ProgramData\.intellishell` (Windows, implicitly trusted and
+    ///    global scope)
     ///
-    /// Each location can be either a file or directory. Directories are recursively searched for all files.
-    /// Sets up temporary tables in the database if they don't exist.
+    /// Static commands from all discovered workspace files are always loaded. Completions from local workspace
+    /// files are gated by trust policy (`trusted_paths`, SQLite `workspace_trust`, or interactive prompt) and scoped
+    /// to commands originating from that exact `.intellishell` file or directory.
     ///
-    /// Returns whether any workspace file was processed
+    /// When `interactive` is `false`, untrusted completions are skipped and logged as a warning (fail-closed).
+    /// When `interactive` is `true`, returns any `PendingWorkspaceTrust` prompts requiring user confirmation.
     #[instrument(skip_all)]
-    pub async fn load_workspace_items(&self) -> Result<bool> {
+    pub async fn load_workspace_items(
+        &self,
+        trusted_paths: &[String],
+        interactive: bool,
+    ) -> Result<Vec<PendingWorkspaceTrust>> {
         if !env::var("INTELLI_SKIP_WORKSPACE")
             .map(|v| v != "1" && v.to_lowercase() != "true")
             .unwrap_or(true)
         {
             tracing::info!("Skipping workspace load due to INTELLI_SKIP_WORKSPACE");
-            return Ok(false);
+            return Ok(Vec::new());
         }
 
-        // Collect all workspace files
-        let workspace_files = find_workspace_files();
-        if workspace_files.is_empty() {
+        let working_dir = PathBuf::from(get_working_dir());
+        let workspace_locations =
+            tokio::task::spawn_blocking(move || find_workspace_locations(&working_dir, true)).await?;
+        self.load_workspace_locations(workspace_locations, trusted_paths, interactive)
+            .await
+    }
+
+    pub(crate) async fn load_workspace_locations(
+        &self,
+        workspace_locations: Vec<WorkspaceLocation>,
+        trusted_paths: &[String],
+        interactive: bool,
+    ) -> Result<Vec<PendingWorkspaceTrust>> {
+        if workspace_locations.is_empty() {
             tracing::debug!("No workspace files were found");
-            return Ok(false);
+            return Ok(Vec::new());
         }
 
         // Set up the temporary tables in the database
         self.storage.setup_workspace_storage().await?;
 
-        // For each workspace file
-        for (workspace_file, tag_name) in workspace_files {
-            // Parse the items from the file
-            let file = File::open(&workspace_file).await?;
-            let tag = format!("#{}", tag_name.as_deref().unwrap_or("workspace"));
-            let items_stream = parse_import_items(file, vec![tag], CATEGORY_WORKSPACE, SOURCE_WORKSPACE);
+        let mut pending_prompts = Vec::new();
 
-            // Import items into the temp tables
-            match self.storage.import_items(items_stream, false, true).await {
+        for location in workspace_locations {
+            let mut commands = Vec::new();
+            let mut completions = Vec::new();
+
+            for (workspace_file, tag_name) in &location.files {
+                let file = File::open(workspace_file).await?;
+                let tag = format!("#{}", tag_name.as_deref().unwrap_or("workspace"));
+                let mut items_stream = pin!(parse_import_items(
+                    file,
+                    vec![tag],
+                    CATEGORY_WORKSPACE,
+                    SOURCE_WORKSPACE
+                ));
+                while let Some(item_res) = items_stream.next().await {
+                    match item_res? {
+                        ImportExportItem::Command(cmd) => commands.push(cmd),
+                        ImportExportItem::Completion(cmp) => completions.push(cmp),
+                    }
+                }
+            }
+
+            let scoped_workspace_path = if location.implicit_global {
+                None
+            } else {
+                Some(location.workspace_path.to_string_lossy().into_owned())
+            };
+
+            // Static commands always load
+            match self
+                .storage
+                .import_workspace_commands(commands, scoped_workspace_path.clone())
+                .await
+            {
                 Ok(stats) => {
                     tracing::info!(
-                        "Loaded {} commands and {} completions from workspace file {}",
+                        "Loaded {} commands from workspace {}",
                         stats.commands_imported,
-                        stats.completions_imported,
-                        workspace_file.display()
+                        location.workspace_path.display()
                     );
                 }
                 Err(err) => {
-                    tracing::error!("Failed to load workspace file {}", workspace_file.display());
+                    tracing::error!(
+                        "Failed to load workspace commands from {}",
+                        location.workspace_path.display()
+                    );
                     return Err(err);
+                }
+            }
+
+            if completions.is_empty() {
+                continue;
+            }
+
+            if location.implicit_global {
+                let stats = self.storage.import_workspace_completions(completions, None).await?;
+                tracing::info!(
+                    "Loaded {} global completions from {}",
+                    stats.completions_imported,
+                    location.workspace_path.display()
+                );
+                continue;
+            }
+
+            match self
+                .resolve_workspace_trust(&location.workspace_path, completions, trusted_paths)
+                .await?
+            {
+                WorkspaceTrustResolution::Trusted(trusted_completions) => {
+                    let stats = self
+                        .storage
+                        .import_workspace_completions(trusted_completions, scoped_workspace_path)
+                        .await?;
+                    tracing::info!(
+                        "Loaded {} completions from trusted workspace {}",
+                        stats.completions_imported,
+                        location.workspace_path.display()
+                    );
+                }
+                WorkspaceTrustResolution::Denied => {
+                    tracing::debug!(
+                        "Silently skipping completions from denied workspace {}",
+                        location.workspace_path.display()
+                    );
+                }
+                WorkspaceTrustResolution::NeedsPrompt(pending) => {
+                    if interactive {
+                        pending_prompts.push(pending);
+                    } else {
+                        tracing::warn!(
+                            "Skipping untrusted workspace completions in {} (run `intelli-shell trust allow` to trust)",
+                            pending.workspace_path
+                        );
+                    }
                 }
             }
         }
 
-        Ok(true)
+        Ok(pending_prompts)
     }
 }
 
-/// Searches for `.intellishell` files using a built-in hierarchy.
-///
-/// Search order:
-/// 1. Local workspace: searches upward from current directory until `.git` or filesystem root
-/// 2. Home directory: `~/.intellishell` (file or directory)
-/// 3. System-wide: `/etc/.intellishell` (Unix) or `C:\ProgramData\.intellishell` (Windows)
-///
-/// Each location can be either a file or directory:
-/// - File: loaded with parent folder name as tag
-/// - Directory: all files inside are loaded recursively with file name as tag
-///
-/// Returns a vector of tuples (file_path, tag) for all found files.
-fn find_workspace_files() -> Vec<(PathBuf, Option<String>)> {
-    let mut result = Vec::new();
-    let mut seen_paths = HashSet::new();
+/// A discovered `.intellishell` location (single file or directory treated as a logical unit).
+pub(crate) struct WorkspaceLocation {
+    pub workspace_path: PathBuf,
+    pub files: Vec<(PathBuf, Option<String>)>,
+    pub implicit_global: bool,
+}
 
-    // 1. Search upwards from current directory
-    let working_dir = PathBuf::from(get_working_dir());
-    let mut current = Some(working_dir.as_path());
+/// Searches for `.intellishell` locations using the built-in hierarchy.
+pub(crate) fn find_workspace_locations(working_dir: &Path, include_globals: bool) -> Vec<WorkspaceLocation> {
+    let mut result = Vec::new();
+    let mut seen_workspaces = HashSet::new();
+    let mut seen_files = HashSet::new();
+
+    // 1. Search upwards from working directory until `.git` or filesystem root
+    let mut current = Some(working_dir);
     tracing::debug!(
         "Searching for workspace .intellishell file or folder from working dir: {}",
         working_dir.display()
     );
-    while let Some(parent) = current {
-        let candidate = parent.join(".intellishell");
-        if candidate.exists() {
-            collect_intellishell_files_from_location(&candidate, &mut seen_paths, &mut result);
+    while let Some(workspace_path_raw) = current {
+        if workspace_path_raw.join(".intellishell").exists() {
+            if let Some(loc) =
+                build_workspace_location(workspace_path_raw, false, &mut seen_workspaces, &mut seen_files)
+            {
+                result.push(loc);
+            }
             break;
         }
 
-        if parent.join(".git").is_dir() {
+        if workspace_path_raw.join(".git").is_dir() {
             // Workspace boundary found
             break;
         }
 
-        current = parent.parent();
+        current = workspace_path_raw.parent();
     }
 
-    // 2. Search in home directory
-    if let Some(base_dirs) = BaseDirs::new() {
-        let home_dir = base_dirs.home_dir();
+    if include_globals {
+        // 2. Search in home directory
+        if let Some(home_candidate) = home_intellishell_path() {
+            tracing::debug!(
+                "Searching for .intellishell file or folder in home dir: {}",
+                home_candidate.display()
+            );
+            if home_candidate.exists()
+                && let Some(workspace_path_raw) = home_candidate.parent()
+                && let Some(loc) =
+                    build_workspace_location(workspace_path_raw, true, &mut seen_workspaces, &mut seen_files)
+            {
+                result.push(loc);
+            }
+        }
+
+        // 3. Search in system-wide location
+        let system_candidate = system_intellishell_path();
         tracing::debug!(
-            "Searching for .intellishell file or folder in home dir: {}",
-            home_dir.display()
+            "Searching for .intellishell file or folder system-wide: {}",
+            system_candidate.display()
         );
-        let home_candidate = home_dir.join(".intellishell");
-        if home_candidate.exists() {
-            collect_intellishell_files_from_location(&home_candidate, &mut seen_paths, &mut result);
+        if system_candidate.exists()
+            && let Some(workspace_path_raw) = system_candidate.parent()
+            && let Some(loc) = build_workspace_location(workspace_path_raw, true, &mut seen_workspaces, &mut seen_files)
+        {
+            result.push(loc);
         }
     }
 
-    // 3. Search in system-wide location
-    #[cfg(target_os = "windows")]
-    let system_candidate = PathBuf::from(r"C:\ProgramData\.intellishell");
-    #[cfg(not(target_os = "windows"))]
-    let system_candidate = PathBuf::from("/etc/.intellishell");
+    result
+}
 
-    tracing::debug!(
-        "Searching for .intellishell file or folder system-wide: {}",
-        system_candidate.display()
-    );
-    if system_candidate.exists() {
-        collect_intellishell_files_from_location(&system_candidate, &mut seen_paths, &mut result);
+fn build_workspace_location(
+    workspace_path_raw: &Path,
+    implicit_global: bool,
+    seen_workspaces: &mut HashSet<PathBuf>,
+    seen_files: &mut HashSet<PathBuf>,
+) -> Option<WorkspaceLocation> {
+    let Ok(workspace_path) = fs::canonicalize(workspace_path_raw) else {
+        tracing::warn!(
+            "Failed to canonicalize workspace path: {}",
+            workspace_path_raw.display()
+        );
+        return None;
+    };
+    let intellishell_path = workspace_path.join(".intellishell");
+    let implicit_global = implicit_global || is_implicit_global_location(&workspace_path);
+    if !seen_workspaces.insert(workspace_path.clone()) {
+        tracing::trace!("Skipping duplicate workspace: {}", workspace_path.display());
+        return None;
     }
 
-    result
+    let mut files = Vec::new();
+    collect_intellishell_files_from_location(&intellishell_path, seen_files, &mut files);
+    if files.is_empty() {
+        return None;
+    }
+
+    Some(WorkspaceLocation {
+        workspace_path,
+        files,
+        implicit_global,
+    })
 }
 
 /// Collects `.intellishell` files from a given path, handling both single files and directories.
@@ -222,33 +353,40 @@ fn find_workspace_files() -> Vec<(PathBuf, Option<String>)> {
 /// - If the path is a directory, this function recursively finds all non-hidden files within it. The tag for each file
 ///   is its own filename stem.
 ///
-/// Duplicates are skipped based on the `seen_paths` set.
-fn collect_intellishell_files_from_location(
-    path: &Path,
-    seen_paths: &mut HashSet<PathBuf>,
+/// Duplicates are skipped based on canonical file paths in `seen_files`.
+pub(super) fn collect_intellishell_files_from_location(
+    intellishell_path: &Path,
+    seen_files: &mut HashSet<PathBuf>,
     result: &mut Vec<(PathBuf, Option<String>)>,
 ) {
-    if path.is_file() {
+    if intellishell_path.is_file() {
         // Handle the case where `.intellishell` is a single file.
-        if seen_paths.insert(path.to_path_buf()) {
-            let folder_name = path
+        let canon = fs::canonicalize(intellishell_path).unwrap_or_else(|_| intellishell_path.to_path_buf());
+        if seen_files.insert(canon.clone()) {
+            let folder_name = intellishell_path
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
                 .map(String::from);
-            result.push((path.to_path_buf(), folder_name));
+            result.push((canon, folder_name));
         } else {
-            tracing::trace!("Skipping duplicate workspace file: {}", path.display());
+            tracing::trace!("Skipping duplicate workspace file: {}", intellishell_path.display());
         }
-    } else if path.is_dir() {
+    } else if intellishell_path.is_dir() {
         // Use `walkdir` to recursively iterate through the directory.
         // `min_depth(1)` skips the root directory itself.
-        for entry in WalkDir::new(path).min_depth(1).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(intellishell_path)
+            .min_depth(1)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
             let entry_path = entry.path();
             let file_name = entry.file_name().to_string_lossy();
             // Process the entry if it's a file and not a hidden file
             if entry_path.is_file() && !file_name.starts_with('.') {
-                if seen_paths.insert(entry_path.to_path_buf()) {
+                let canon_entry = fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
+                if seen_files.insert(canon_entry) {
                     let tag = entry_path.file_stem().and_then(|n| n.to_str()).map(String::from);
                     result.push((entry_path.to_path_buf(), tag));
                 } else {

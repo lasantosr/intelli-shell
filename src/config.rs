@@ -36,6 +36,8 @@ pub struct Config {
     pub check_updates: bool,
     /// Whether the TUI must be rendered "inline" below the shell prompt
     pub inline: bool,
+    /// Glob patterns (with optional `!` negation) for workspace directories/files whose completions are auto-trusted
+    pub trusted_paths: Vec<String>,
     /// Configuration for the Terminal User Interface (TUI)
     pub tui: TuiConfig,
     /// Configuration for the search command
@@ -936,6 +938,7 @@ impl Default for Config {
             data_dir: PathBuf::new(),
             check_updates: true,
             inline: true,
+            trusted_paths: Vec::new(),
             tui: TuiConfig::default(),
             search: SearchConfig::default(),
             logs: LogsConfig::default(),

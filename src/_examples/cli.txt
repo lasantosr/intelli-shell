@@ -31,3 +31,6 @@ Examples:
 
   # Lists stored completions interactively
   intelli-shell completion list -i
+
+  # Trust workspace completions in the current folder
+  intelli-shell trust allow

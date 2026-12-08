@@ -13,6 +13,10 @@ pub mod import;
 pub mod new;
 pub mod replace;
 pub mod search;
+pub mod trust_allow;
+pub mod trust_deny;
+pub mod trust_list;
+pub mod trust_reset;
 
 #[cfg(feature = "tldr")]
 pub mod tldr_clear;
@@ -139,9 +143,10 @@ pub trait Process {
 }
 
 /// Trait for interactive processes
+#[trait_variant::make(Send)]
 pub trait InteractiveProcess: Process + FromArgMatches + Args {
     /// Converts the process into a renderable component
-    fn into_component(
+    async fn into_component(
         self,
         config: Config,
         service: IntelliShellService,

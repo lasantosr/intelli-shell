@@ -1,0 +1,6 @@
+Examples:
+  # Deny workspace completions in the current directory
+  intelli-shell trust deny
+
+  # Deny workspace completions in a specific repository directory
+  intelli-shell trust deny ./untrusted-project

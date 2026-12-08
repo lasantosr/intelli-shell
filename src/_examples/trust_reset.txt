@@ -1,0 +1,9 @@
+Examples:
+  # Reset trust state for the current directory back to Unknown
+  intelli-shell trust reset
+
+  # Reset trust state for a specific directory back to Unknown
+  intelli-shell trust reset ./my-project
+
+  # Reset all SQLite workspace trust entries
+  intelli-shell trust reset --all

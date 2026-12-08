@@ -67,4 +67,5 @@ using! {
     pub installation,
     pub markdown,
     pub destructive,
+    pub trust,
 }

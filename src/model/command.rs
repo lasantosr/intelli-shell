@@ -145,6 +145,8 @@ pub struct Command {
     pub updated_at: Option<DateTime<Utc>>,
     /// Whether the command is destructive (computed at runtime, not persisted)
     pub is_destructive: bool,
+    /// Canonical workspace path for scoped repo/directory commands (`None` for personal, tldr, or global files)
+    pub workspace_path: Option<String>,
 }
 
 impl Command {
@@ -164,6 +166,7 @@ impl Command {
             created_at: Utc::now(),
             updated_at: None,
             is_destructive: false,
+            workspace_path: None,
         }
     }
 

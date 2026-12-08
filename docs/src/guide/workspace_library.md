@@ -34,6 +34,9 @@ them on each one.
 - **User-Level**: `~/.intellishell`
 - **System-Wide**: `/etc/.intellishell` (Unix) or `C:\ProgramData\.intellishell` (Windows)
 
+Unlike repository-local `.intellishell` files, these two global locations are **implicitly trusted** and their
+completions remain **globally scoped** (they can resolve variables for personal, `tldr`, and workspace commands).
+
 ## When to Use a Workspace Library
 
 Workspace libraries are ideal for commands that are tied to a specific project. Here are the key benefits:
@@ -82,6 +85,25 @@ $ (terraform) resource: terraform state list
 
 > 💡 **Tip**: For more details on the file format and its syntax, see the [**File Format**](./syncing_and_sharing.md#file-format)
 > section of the _Syncing and Sharing_ chapter.
+
+## Completion Scoping & Trust Security
+
+Dynamic completion providers execute shell commands automatically when filling variables. To protect you when opening
+untrusted repositories, IntelliShell enforces two layers of defense:
+
+1. **Per-Workspace Completion Isolation:** Completions defined in a repository or directory `.intellishell` file (or
+   `.intellishell/` directory) apply **only** to commands originating from that same `.intellishell` file or directory.
+   They never apply to your personal library, `tldr` commands, or other workspaces.
+2. **Explicit Workspace Trust:** Static commands always load without prompts. However, if a local `.intellishell`
+   defines one or more dynamic completions and has not been trusted yet:
+   - **Interactive commands** (`search -i`, `replace -i`, `completion list -i`) display a trust review prompt showing
+      all completions (and any changes since a previous approval) before opening the main UI. You can choose to **trust
+      once**, **trust this file content only**, **always trust this folder** (non-recursive), **deny this folder**, or
+      **skip** (`Esc`).
+   - **Non-interactive commands** fail closed and skip untrusted workspace completions.
+
+You can also pre-approve directories in [`config.toml`](../configuration/general.md#workspace-trust), or manage stored
+trust decisions via the [`intelli-shell trust`](../reference/trust.md) CLI subcommands.
 
 ---
 

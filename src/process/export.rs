@@ -37,7 +37,7 @@ impl Process for ExportItemsProcess {
     }
 }
 impl InteractiveProcess for ExportItemsProcess {
-    fn into_component(
+    async fn into_component(
         self,
         config: Config,
         service: IntelliShellService,
