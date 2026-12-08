@@ -1,0 +1,3 @@
+Examples:
+  # List config.toml trusted_paths rules and SQLite workspace trust entries
+  intelli-shell trust list

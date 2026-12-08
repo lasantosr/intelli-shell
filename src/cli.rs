@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::{path::PathBuf, str::FromStr};
 
 use clap::{
     Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
@@ -118,6 +118,10 @@ pub enum CliProcess {
     #[command(subcommand)]
     Completion(CompletionProcess),
 
+    /// Manages workspace `.intellishell` completion trust
+    #[command(subcommand)]
+    Trust(TrustProcess),
+
     #[cfg(feature = "self-update")]
     /// Updates intelli-shell to the latest version if possible, or shows update instructions
     Update(UpdateProcess),
@@ -153,6 +157,23 @@ pub enum CompletionProcess {
     /// Lists all configured dynamic variable completions
     #[command(alias = "ls", after_long_help = include_str!("_examples/completion_list.txt"))]
     List(Interactive<CompletionListProcess>),
+}
+
+#[derive(Subcommand)]
+#[cfg_attr(test, derive(Debug))]
+pub enum TrustProcess {
+    /// Trusts completions for a workspace folder or `.intellishell` file content
+    #[command(after_long_help = include_str!("_examples/trust_allow.txt"))]
+    Allow(TrustAllowProcess),
+    /// Denies workspace completions for a folder
+    #[command(after_long_help = include_str!("_examples/trust_deny.txt"))]
+    Deny(TrustDenyProcess),
+    /// Resets SQLite trust/deny decisions back to unknown
+    #[command(after_long_help = include_str!("_examples/trust_reset.txt"))]
+    Reset(TrustResetProcess),
+    /// Lists config rules and SQLite workspace trust decisions
+    #[command(alias = "ls", after_long_help = include_str!("_examples/trust_list.txt"))]
+    List(TrustListProcess),
 }
 
 /// A generic struct that combines process-specific arguments with common interactive mode options.
@@ -506,6 +527,39 @@ pub struct CompletionListProcess {
     pub command: Option<String>,
 }
 
+/// Trusts completions for a workspace folder or `.intellishell` file content
+#[derive(Args, Debug)]
+pub struct TrustAllowProcess {
+    /// Target workspace directory or `.intellishell` path (defaults to current working directory)
+    pub path: Option<PathBuf>,
+
+    /// Trust only the current completions content hash instead of the whole folder
+    #[arg(long)]
+    pub file: bool,
+}
+
+/// Denies workspace completions for a folder
+#[derive(Args, Debug)]
+pub struct TrustDenyProcess {
+    /// Target workspace directory or `.intellishell` path (defaults to current working directory)
+    pub path: Option<PathBuf>,
+}
+
+/// Resets SQLite trust/deny decisions back to unknown
+#[derive(Args, Debug)]
+pub struct TrustResetProcess {
+    /// Target workspace directory or `.intellishell` path (defaults to current working directory)
+    pub path: Option<PathBuf>,
+
+    /// Delete all stored SQLite workspace trust entries
+    #[arg(long, conflicts_with = "path")]
+    pub all: bool,
+}
+
+/// Lists config rules and SQLite workspace trust decisions
+#[derive(Args, Debug)]
+pub struct TrustListProcess;
+
 #[cfg(feature = "self-update")]
 /// Self-update the application
 #[derive(Args, Debug)]
@@ -673,6 +727,35 @@ mod tests {
         };
 
         assert_eq!(process.connection, TldrConnectionMode::Ssh);
+        Ok(())
+    }
+
+    #[test]
+    fn test_trust_subcommands_parse() -> Result<()> {
+        let cli = Cli::try_parse_from(["intelli-shell", "trust", "allow", "--file", "/tmp/repo"])?;
+        let CliProcess::Trust(TrustProcess::Allow(p)) = cli.process else {
+            return Err(eyre!("Expected trust allow"));
+        };
+        assert!(p.file);
+        assert_eq!(p.path, Some(PathBuf::from("/tmp/repo")));
+
+        let cli = Cli::try_parse_from(["intelli-shell", "trust", "deny"])?;
+        let CliProcess::Trust(TrustProcess::Deny(p)) = cli.process else {
+            return Err(eyre!("Expected trust deny"));
+        };
+        assert_eq!(p.path, None);
+
+        let cli = Cli::try_parse_from(["intelli-shell", "trust", "reset", "--all"])?;
+        let CliProcess::Trust(TrustProcess::Reset(p)) = cli.process else {
+            return Err(eyre!("Expected trust reset"));
+        };
+        assert!(p.all);
+
+        let cli = Cli::try_parse_from(["intelli-shell", "trust", "ls"])?;
+        let CliProcess::Trust(TrustProcess::List(_)) = cli.process else {
+            return Err(eyre!("Expected trust list"));
+        };
+
         Ok(())
     }
 }

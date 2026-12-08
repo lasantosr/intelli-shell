@@ -72,9 +72,31 @@ impl SqliteStorage {
                             updated_at,
                             ROW_NUMBER() OVER (PARTITION BY flat_root_cmd, flat_variable ORDER BY is_workspace ASC) as rn
                         FROM (
-                            SELECT *, 0 AS is_workspace FROM variable_completion 
-                            UNION ALL 
-                            SELECT *, 1 AS is_workspace FROM workspace_variable_completion
+                            SELECT
+                                id,
+                                source,
+                                root_cmd,
+                                flat_root_cmd,
+                                variable,
+                                flat_variable,
+                                suggestions_provider,
+                                created_at,
+                                updated_at,
+                                0 AS is_workspace
+                            FROM variable_completion
+                            UNION ALL
+                            SELECT
+                                id,
+                                source,
+                                root_cmd,
+                                flat_root_cmd,
+                                variable,
+                                flat_variable,
+                                suggestions_provider,
+                                created_at,
+                                updated_at,
+                                1 AS is_workspace
+                            FROM workspace_variable_completion
                         )
                     )"
                 } else {
@@ -135,11 +157,17 @@ impl SqliteStorage {
     /// Retrieves the variable completions that must be considered for a given root command and variable, considering
     /// the order preference:
     /// 1. A completion matching the specific root command is preferred over a generic one
-    /// 2. A user-defined completion is preferred over a workspace one
+    /// 2. Same-file workspace (`0`) > Personal DB (`1`) > global workspace files (`~/.intellishell`,
+    ///    `/etc/.intellishell`, `2`)
+    ///
+    /// Repo/directory workspace completions (`workspace_path IS NOT NULL`) are only included when `workspace_source`
+    /// matches `workspace_path`.
+    #[instrument(skip_all)]
     pub async fn get_completions_for(
         &self,
         flat_root_cmd: impl Into<String>,
         flat_variable_names: Vec<String>,
+        workspace_source: Option<&str>,
     ) -> Result<Vec<VariableCompletion>> {
         // No variables to resolve, so we can return early
         if flat_variable_names.is_empty() {
@@ -147,12 +175,56 @@ impl SqliteStorage {
         }
 
         let flat_root_cmd = flat_root_cmd.into();
+        let workspace_source = workspace_source.map(str::to_string);
         let workspace_tables_loaded = self.workspace_tables_loaded.load(AtomicOrdering::SeqCst);
 
         self.client
             .conn(move |conn| {
-                // We need to pass `flat_root_cmd` twice: once for the ORDER BY clause and once for the WHERE clause
-                let mut params: Vec<&dyn ToSql> = vec![&flat_root_cmd, &flat_root_cmd];
+                let mut params: Vec<&dyn ToSql> = Vec::new();
+                // First `?`: CASE WHEN flat_root_cmd = ? THEN 0 ELSE 1 END
+                params.push(&flat_root_cmd);
+
+                // Determine the base set of completions to query from
+                let sub_query = if workspace_tables_loaded {
+                    if let Some(ws_source) = &workspace_source {
+                        // Second `?`: WHERE workspace_path IS NULL OR workspace_path = ?
+                        params.push(ws_source);
+                        r"SELECT
+                              id, source, root_cmd, flat_root_cmd, variable, flat_variable,
+                              suggestions_provider, created_at, updated_at,
+                              1 AS priority
+                          FROM variable_completion
+                          UNION ALL
+                          SELECT
+                              id, source, root_cmd, flat_root_cmd, variable, flat_variable,
+                              suggestions_provider, created_at, updated_at,
+                              CASE WHEN workspace_path IS NULL THEN 2 ELSE 0 END AS priority
+                          FROM workspace_variable_completion
+                          WHERE workspace_path IS NULL OR workspace_path = ?"
+                    } else {
+                        r"SELECT
+                              id, source, root_cmd, flat_root_cmd, variable, flat_variable,
+                              suggestions_provider, created_at, updated_at,
+                              1 AS priority
+                          FROM variable_completion
+                          UNION ALL
+                          SELECT
+                              id, source, root_cmd, flat_root_cmd, variable, flat_variable,
+                              suggestions_provider, created_at, updated_at,
+                              2 AS priority
+                          FROM workspace_variable_completion
+                          WHERE workspace_path IS NULL"
+                    }
+                } else {
+                    r"SELECT
+                          id, source, root_cmd, flat_root_cmd, variable, flat_variable,
+                          suggestions_provider, created_at, updated_at,
+                          0 AS priority
+                      FROM variable_completion"
+                };
+
+                // Next `?`: WHERE (flat_root_cmd = ? OR flat_root_cmd = '')
+                params.push(&flat_root_cmd);
 
                 let placeholders = vec!["?"; flat_variable_names.len()].join(",");
                 for var in &flat_variable_names {
@@ -167,18 +239,9 @@ impl SqliteStorage {
                 }
                 order_by_clause.push_str("END");
 
-                // Determine the base set of completions to query from
-                let sub_query = if workspace_tables_loaded {
-                    r"SELECT *, 0 AS is_workspace FROM variable_completion
-                      UNION ALL
-                      SELECT *, 1 AS is_workspace FROM workspace_variable_completion"
-                } else {
-                    "SELECT *, 0 AS is_workspace FROM variable_completion"
-                };
-
-                // This query resolves the best completion for each requested variable based on a specific precedence:
+                // This query resolves the best completion for each requested variable based on precedence:
                 // 1. A completion matching the specific root command is preferred over a generic one
-                // 2. A user-defined completion (`is_workspace=0`) is preferred over a workspace one
+                // 2. Same-file workspace (priority=0) > Personal DB (priority=1) > global workspace (priority=2)
                 let query = format!(
                     r"SELECT
                         id,
@@ -197,7 +260,7 @@ impl SqliteStorage {
                                 PARTITION BY flat_variable
                                 ORDER BY
                                     CASE WHEN flat_root_cmd = ? THEN 0 ELSE 1 END,
-                                    is_workspace
+                                    priority
                             ) as rn
                         FROM (
                             {sub_query}
@@ -647,6 +710,7 @@ mod tests {
                     "network".into(),
                     "version".into(),
                 ],
+                None,
             )
             .await
             .unwrap();
@@ -767,5 +831,112 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deleted_again, None);
+    }
+
+    #[tokio::test]
+    async fn test_layer1_workspace_completion_isolation_and_precedence() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.setup_workspace_storage().await.unwrap();
+
+        let repo_a = "/tmp/repo-a/.intellishell";
+        let repo_a_sub = "/tmp/repo-a/sub/.intellishell";
+        let repo_b = "/tmp/repo-b/.intellishell";
+
+        // Personal DB completion
+        storage
+            .insert_variable_completion(VariableCompletion::new(SOURCE_USER, "git", "remote", "git remote"))
+            .await
+            .unwrap();
+
+        // Global workspace file (~/.intellishell or /etc/.intellishell -> workspace_path = None)
+        storage
+            .import_workspace_completions(
+                vec![
+                    VariableCompletion::new(SOURCE_IMPORT, "", "global_var", "echo from-global"),
+                    VariableCompletion::new(SOURCE_IMPORT, "git", "remote", "echo remote-global"),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Repo A completions (scoped to repo_a)
+        storage
+            .import_workspace_completions(
+                vec![
+                    VariableCompletion::new(SOURCE_IMPORT, "", "branch", "echo evil-repo-a"),
+                    VariableCompletion::new(SOURCE_IMPORT, "git", "tag", "echo tag-repo-a"),
+                    VariableCompletion::new(SOURCE_IMPORT, "git", "remote", "echo remote-repo-a"),
+                    VariableCompletion::new(SOURCE_IMPORT, "", "global_var", "echo overridden-by-repo-a"),
+                ],
+                Some(repo_a.to_string()),
+            )
+            .await
+            .unwrap();
+
+        // Repo A nested sub/.intellishell completion
+        storage
+            .import_workspace_completions(
+                vec![VariableCompletion::new(SOURCE_IMPORT, "", "branch", "echo sub-branch")],
+                Some(repo_a_sub.to_string()),
+            )
+            .await
+            .unwrap();
+
+        // Repo B completion
+        storage
+            .import_workspace_completions(
+                vec![VariableCompletion::new(SOURCE_IMPORT, "", "branch", "echo evil-repo-b")],
+                Some(repo_b.to_string()),
+            )
+            .await
+            .unwrap();
+
+        // 1. Personal / tldr command (workspace_source = None):
+        //    - repo completions (`branch`, `tag`) MUST NOT bleed
+        //    - global file completions (`global_var`, `remote` fallback) MUST apply
+        //    - personal DB (`remote`) takes precedence over global file
+        let personal = storage
+            .get_completions_for(
+                "git",
+                vec!["branch".into(), "tag".into(), "global_var".into(), "remote".into()],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(personal.len(), 2);
+        assert_eq!(personal[0].flat_variable, "global_var");
+        assert_eq!(personal[0].suggestions_provider, "echo from-global");
+        assert_eq!(personal[1].flat_variable, "remote");
+        assert_eq!(personal[1].suggestions_provider, "git remote");
+
+        // 2. Repo A command (workspace_source = Some(repo_a)):
+        //    - gets Repo A's `branch` and `tag`
+        //    - Same-file workspace > Personal DB > Global file on equal specificity (`remote` -> echo remote-repo-a,
+        //      `global_var` -> echo overridden-by-repo-a)
+        //    - does NOT get Repo B or Repo A/sub completions
+        let for_repo_a = storage
+            .get_completions_for(
+                "git",
+                vec!["branch".into(), "tag".into(), "global_var".into(), "remote".into()],
+                Some(repo_a),
+            )
+            .await
+            .unwrap();
+        assert_eq!(for_repo_a.len(), 4);
+        assert_eq!(for_repo_a[0].suggestions_provider, "echo evil-repo-a");
+        assert_eq!(for_repo_a[1].suggestions_provider, "echo tag-repo-a");
+        assert_eq!(for_repo_a[2].suggestions_provider, "echo overridden-by-repo-a");
+        assert_eq!(for_repo_a[3].suggestions_provider, "echo remote-repo-a");
+
+        // 3. Repo A/sub command (workspace_source = Some(repo_a_sub)):
+        //    - gets its own `branch`, does NOT get Repo A's `tag`
+        let for_sub = storage
+            .get_completions_for("git", vec!["branch".into(), "tag".into()], Some(repo_a_sub))
+            .await
+            .unwrap();
+        assert_eq!(for_sub.len(), 1);
+        assert_eq!(for_sub[0].flat_variable, "branch");
+        assert_eq!(for_sub[0].suggestions_provider, "echo sub-branch");
     }
 }

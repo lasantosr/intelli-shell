@@ -6,4 +6,5 @@ crate::using! {
     pub completion,
     pub import_export,
     pub tldr,
+    pub trust,
 }

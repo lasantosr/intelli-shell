@@ -856,6 +856,7 @@ impl SearchCommandsComponent {
                 execute,
                 false,
                 template,
+                command.workspace_path,
                 self.global_cancellation_token.clone(),
             ))))
         } else if execute {

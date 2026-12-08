@@ -8,7 +8,7 @@ use tracing::instrument;
 use super::{InteractiveProcess, Process, ProcessOutput};
 use crate::{
     cli::SearchCommandsProcess,
-    component::{Component, search::SearchCommandsComponent},
+    component::{Component, search::SearchCommandsComponent, trust::TrustPromptComponent},
     config::Config,
     errors::{AppError, UserFacingError},
     format_error,
@@ -57,6 +57,11 @@ impl Process for SearchCommandsProcess {
                 Err(AppError::Unexpected(report)) => Err(report),
             }
         } else {
+            service
+                .load_workspace_items(&config.trusted_paths, false)
+                .await
+                .map_err(AppError::into_report)?;
+
             // Merge config with args
             let (config, query) = merge_config(self, config);
 
@@ -79,23 +84,35 @@ impl Process for SearchCommandsProcess {
 
 impl InteractiveProcess for SearchCommandsProcess {
     #[instrument(skip_all)]
-    fn into_component(
+    async fn into_component(
         self,
         config: Config,
         service: IntelliShellService,
         inline: bool,
         cancellation_token: CancellationToken,
     ) -> color_eyre::Result<Box<dyn Component>> {
+        let pending_trust = service
+            .load_workspace_items(&config.trusted_paths, true)
+            .await
+            .map_err(AppError::into_report)?;
+        let theme = config.theme.clone();
         let ai = self.ai;
         let (config, query) = merge_config(self, config);
-        Ok(Box::new(SearchCommandsComponent::new(
-            service,
+        let next = Box::new(SearchCommandsComponent::new(
+            service.clone(),
             config,
             inline,
             query,
             ai,
             cancellation_token,
-        )))
+        ));
+        Ok(TrustPromptComponent::wrap_if_needed(
+            service,
+            theme,
+            inline,
+            pending_trust,
+            next,
+        ))
     }
 }
 

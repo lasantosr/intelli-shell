@@ -1,7 +1,8 @@
 use std::{cmp::Ordering, sync::atomic::Ordering as AtomicOrdering};
 
 use color_eyre::{Report, eyre::eyre};
-use rusqlite::{Row, ffi, types::Type};
+use lazy_regex::{Lazy, Regex, lazy_regex};
+use rusqlite::{OptionalExtension, Row, ffi, types::Type};
 use sea_query::SqliteQueryBuilder;
 use tracing::instrument;
 use uuid::Uuid;
@@ -36,17 +37,49 @@ impl SqliteStorage {
 
                 let tx = conn.transaction()?;
 
+                static VARIABLE_COMPLETION_UNIQUE_RE: Lazy<Regex> =
+                    lazy_regex!(r"(?i),\s*UNIQUE\s*\(\s*flat_root_cmd\s*,\s*flat_variable\s*\)");
+
                 // Modify and execute each schema statement to create temporary versions
                 for schema in schemas {
-                    let temp_schema = schema
+                    let mut temp_schema = schema
                         .replace("variable_completion", "workspace_variable_completion")
                         .replace("command", "workspace_command")
                         .replace("CREATE TABLE ", "CREATE TEMP TABLE ")
                         .replace("CREATE VIRTUAL TABLE ", "CREATE VIRTUAL TABLE temp.")
                         .replace("CREATE TRIGGER ", "CREATE TEMP TRIGGER ");
+                    if temp_schema.contains("CREATE TEMP TABLE workspace_variable_completion") {
+                        // SQLite cannot drop an inline UNIQUE constraint via ALTER TABLE, so strip it here
+                        // before adding workspace_path and the per-workspace unique index below
+                        let stripped = VARIABLE_COMPLETION_UNIQUE_RE.replace(&temp_schema, "");
+                        if stripped == temp_schema {
+                            return Err(eyre!(
+                                "Expected UNIQUE(flat_root_cmd, flat_variable) constraint in variable_completion \
+                                 schema"
+                            )
+                            .into());
+                        }
+                        temp_schema = stripped.into_owned();
+                    }
                     tracing::trace!("Executing:\n{temp_schema}");
                     tx.execute(&temp_schema, [])?;
                 }
+
+                // Add workspace_path to both temp tables so workspace entries can be scoped by path
+                tx.execute(
+                    "ALTER TABLE temp.workspace_command ADD COLUMN workspace_path TEXT NULL",
+                    [],
+                )?;
+                tx.execute(
+                    "ALTER TABLE temp.workspace_variable_completion ADD COLUMN workspace_path TEXT NULL",
+                    [],
+                )?;
+                // Replace the stripped 2-column UNIQUE constraint with a per-workspace unique index
+                tx.execute(
+                    "CREATE UNIQUE INDEX temp.idx_workspace_completion_unique ON workspace_variable_completion \
+                     (flat_root_cmd, flat_variable, COALESCE(workspace_path, ''))",
+                    [],
+                )?;
 
                 tx.commit()?;
                 Ok(())
@@ -56,6 +89,32 @@ impl SqliteStorage {
         self.workspace_tables_loaded.store(true, AtomicOrdering::SeqCst);
 
         Ok(())
+    }
+
+    /// Finds the `workspace_path` for a raw command string if it exists in `workspace_command`
+    /// and is not shadowed by a personal/global command in `command`.
+    #[instrument(skip_all)]
+    pub async fn find_workspace_path_for_cmd(&self, cmd: &str) -> Result<Option<String>> {
+        if !self.workspace_tables_loaded.load(AtomicOrdering::SeqCst) {
+            return Ok(None);
+        }
+        let cmd = cmd.to_string();
+        self.client
+            .conn(move |conn| {
+                let query = r#"
+                    SELECT workspace_path
+                    FROM workspace_command
+                    WHERE TRIM(cmd) = TRIM(?1)
+                      AND NOT EXISTS (SELECT 1 FROM command WHERE TRIM(cmd) = TRIM(?1))
+                    LIMIT 1
+                "#;
+                tracing::trace!("Finding workspace path for command:\n{query}");
+                Ok(conn
+                    .query_row(query, [&cmd], |row| row.get::<_, Option<String>>(0))
+                    .optional()?
+                    .flatten())
+            })
+            .await
     }
 
     /// Determines if the storage is empty, i.e., if there are no commands in the database
@@ -437,6 +496,7 @@ impl<'a> TryFrom<&'a Row<'a>> for Command {
             created_at: row.get(10)?,
             updated_at: row.get(11)?,
             is_destructive: false,
+            workspace_path: row.get(12)?,
         })
     }
 }
@@ -461,10 +521,10 @@ impl<'a> TryFrom<&'a Row<'a>> for QueryResultItem {
     fn try_from(row: &'a Row<'a>) -> Result<Self, Self::Error> {
         Ok(Self {
             command: Command::try_from(row)?,
-            is_workspace_command: row.get(12)?,
-            usage_score: row.get(13)?,
-            path_score: row.get(14)?,
-            text_score: row.get(15)?,
+            is_workspace_command: row.get(13)?,
+            usage_score: row.get(14)?,
+            path_score: row.get(15)?,
+            text_score: row.get(16)?,
         })
     }
 }

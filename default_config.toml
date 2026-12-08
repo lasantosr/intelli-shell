@@ -34,6 +34,14 @@ check_updates = true
 inline = true
 # ANCHOR_END: inline
 
+# ANCHOR: trusted_paths
+# List of glob patterns for workspace paths whose dynamic completions are automatically trusted.
+# Rules are evaluated in order (last match wins), and a leading `!` negates auto-trust so the
+# path falls back to SQLite trust records or the interactive prompt.
+# Example: ["~/repos/**", "!~/repos/external/**", "~/repos/external/my-org/**"]
+trusted_paths = []
+# ANCHOR_END: trusted_paths
+
 # --------------------------------------------------------------
 #   TUI
 # --------------------------------------------------------------

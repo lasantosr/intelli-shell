@@ -97,7 +97,7 @@ impl Process for CompletionNewProcess {
 }
 
 impl InteractiveProcess for CompletionNewProcess {
-    fn into_component(
+    async fn into_component(
         self,
         config: Config,
         service: IntelliShellService,

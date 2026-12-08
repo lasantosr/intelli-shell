@@ -114,5 +114,6 @@ docs/book/
 
 ### Local ###
 .env
+.local
 .vscode/launch.json
 debug.log

@@ -45,6 +45,8 @@ pub struct VariableReplacementComponent {
     execute_mode: bool,
     /// Whether this component is part of the replace process (or maybe rendered after another process)
     replace_process: bool,
+    /// Canonical workspace path if the command originated from a repo/directory workspace file
+    workspace_source: Arc<Mutex<Option<String>>>,
     /// Global cancellation token
     global_cancellation_token: CancellationToken,
     /// Cancellation token for the background completions task
@@ -77,6 +79,7 @@ struct VariableReplacementComponentState<'a> {
 
 impl VariableReplacementComponent {
     /// Creates a new [`VariableReplacementComponent`]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         service: IntelliShellService,
         theme: Theme,
@@ -84,6 +87,7 @@ impl VariableReplacementComponent {
         execute_mode: bool,
         replace_process: bool,
         command: CommandTemplate,
+        workspace_source: Option<String>,
         cancellation_token: CancellationToken,
     ) -> Self {
         let command = CommandTemplateWidget::new(&theme, inline, command);
@@ -109,6 +113,7 @@ impl VariableReplacementComponent {
             layout,
             execute_mode,
             replace_process,
+            workspace_source: Arc::new(Mutex::new(workspace_source)),
             cancellation_token: Arc::new(Mutex::new(None)),
             global_cancellation_token: cancellation_token,
             state: Arc::new(Mutex::new(VariableReplacementComponentState {
@@ -140,6 +145,18 @@ impl Component for VariableReplacementComponent {
 
     #[instrument(skip_all)]
     async fn init_and_peek(&mut self) -> Result<Action> {
+        if self.replace_process {
+            let needs_lookup = self.workspace_source.lock().is_none();
+            if needs_lookup {
+                let raw_cmd = self.state.lock().template.to_string();
+                let found = self
+                    .service
+                    .find_workspace_path_for_cmd(&raw_cmd)
+                    .await
+                    .map_err(AppError::into_report)?;
+                *self.workspace_source.lock() = found;
+            }
+        }
         self.update_variable_context(true).await
     }
 
@@ -862,9 +879,16 @@ impl VariableReplacementComponent {
         };
 
         // Search for the variable suggestions
+        let workspace_source = self.workspace_source.lock().clone();
         let (initial_suggestions, completion_stream) = self
             .service
-            .search_variable_suggestions(&flat_root_cmd, &current_variable, previous_values, context)
+            .search_variable_suggestions(
+                &flat_root_cmd,
+                &current_variable,
+                previous_values,
+                context,
+                workspace_source.as_deref(),
+            )
             .await
             .map_err(AppError::into_report)?;
 

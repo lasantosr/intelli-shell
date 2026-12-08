@@ -24,6 +24,7 @@ mod command;
 mod completion;
 mod import_export;
 mod release;
+mod trust;
 mod variable;
 mod version;
 

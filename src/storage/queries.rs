@@ -25,6 +25,9 @@ pub const TEMPLATE_MATCH_RANK: f64 = 1000000.0;
 /// Name for the column that determines if a cmd is present on the workspace commands file
 pub const IS_WORKSPACE: &str = "is_workspace_command";
 
+/// Name for the column that tracks the workspace source path of a command
+pub const WORKSPACE_PATH: &str = "workspace_path";
+
 /// Constructs the main SQL query to find command tags based on multiple criteria.
 ///
 /// The query returns three columns: tag, usage and exact_match
@@ -185,6 +188,7 @@ pub fn query_find_commands(
                 }
             }
         })
+        .expr(Expr::col((c, WORKSPACE_PATH)))
         .expr(Expr::col((c, IS_WORKSPACE)))
         .expr(Expr::col((u, usage_score)))
         .expr(Expr::col((u, path_score)))
@@ -424,6 +428,7 @@ fn query_commands_filtered(
             }
         })
         // If the command is from workspace file or it has more than one occurrence, mark it as a workspace command
+        .expr(Expr::col(WORKSPACE_PATH))
         .expr_as(Expr::col(IS_WORKSPACE).or(Expr::col(count_col).gt(1)), IS_WORKSPACE)
         .apply(|s| {
             if has_rank && let Some(rank_field) = rank_field_name {
@@ -534,6 +539,11 @@ fn query_commands_filtered_by(
     Query::select()
         .expr(Expr::col((c, Command::Rowid)))
         .expr(Expr::col((c, Asterisk)))
+        .apply(|s| {
+            if !workspace_table {
+                s.expr_as(Expr::cust("CAST(NULL AS TEXT)"), WORKSPACE_PATH);
+            }
+        })
         .expr_as(Expr::val(workspace_table), IS_WORKSPACE)
         .from_as(table, c)
         // Filter by category
@@ -941,7 +951,8 @@ fn query_commands_auto(
                             s.expr(Expr::col((u, field))).group_by_col((u, field));
                         }
                     }
-                    // And the workspace flag
+                    // And the workspace path & flag
+                    s.expr(Expr::col((u, WORKSPACE_PATH))).group_by_col((u, WORKSPACE_PATH));
                     s.expr(Expr::col(IS_WORKSPACE)).group_by_col(IS_WORKSPACE);
                 })
                 .apply_if(rank_field_name, |s, rank_field| {

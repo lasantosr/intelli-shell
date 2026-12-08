@@ -4,10 +4,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
 use crate::{
-    cli::{CliProcess, CompletionProcess, Interactive},
+    cli::{CliProcess, CompletionProcess, Interactive, TrustProcess},
     component::{Component, EmptyComponent},
     config::{Config, KeyBindingsConfig},
-    errors::AppError,
     process::{InteractiveProcess, Process, ProcessOutput},
     service::IntelliShellService,
     tui::{Event, Tui},
@@ -58,7 +57,6 @@ impl App {
             CliProcess::Query(query_process) => {
                 tracing::info!("Running 'query' process");
                 tracing::debug!("Options: {:?}", query_process);
-                service.load_workspace_items().await.map_err(AppError::into_report)?;
                 self.run_non_interactive(query_process, config, service, extra_line)
                     .await
             }
@@ -72,13 +70,11 @@ impl App {
             CliProcess::Search(search_commands) => {
                 tracing::info!("Running 'search' process");
                 tracing::debug!("Options: {:?}", search_commands);
-                service.load_workspace_items().await.map_err(AppError::into_report)?;
                 self.run_interactive(search_commands, config, service, extra_line).await
             }
             CliProcess::Replace(variable_replace) => {
                 tracing::info!("Running 'replace' process");
                 tracing::debug!("Options: {:?}", variable_replace);
-                service.load_workspace_items().await.map_err(AppError::into_report)?;
                 self.run_interactive(variable_replace, config, service, extra_line)
                     .await
             }
@@ -123,8 +119,27 @@ impl App {
             CliProcess::Completion(CompletionProcess::List(completion_list)) => {
                 tracing::info!("Running 'completion list' process");
                 tracing::debug!("Options: {:?}", completion_list);
-                service.load_workspace_items().await.map_err(AppError::into_report)?;
                 self.run_interactive(completion_list, config, service, extra_line).await
+            }
+            CliProcess::Trust(TrustProcess::Allow(trust_allow)) => {
+                tracing::info!("Running 'trust allow' process");
+                tracing::debug!("Options: {:?}", trust_allow);
+                self.run_non_interactive(trust_allow, config, service, extra_line).await
+            }
+            CliProcess::Trust(TrustProcess::Deny(trust_deny)) => {
+                tracing::info!("Running 'trust deny' process");
+                tracing::debug!("Options: {:?}", trust_deny);
+                self.run_non_interactive(trust_deny, config, service, extra_line).await
+            }
+            CliProcess::Trust(TrustProcess::Reset(trust_reset)) => {
+                tracing::info!("Running 'trust reset' process");
+                tracing::debug!("Options: {:?}", trust_reset);
+                self.run_non_interactive(trust_reset, config, service, extra_line).await
+            }
+            CliProcess::Trust(TrustProcess::List(trust_list)) => {
+                tracing::info!("Running 'trust list' process");
+                tracing::debug!("Options: {:?}", trust_list);
+                self.run_non_interactive(trust_list, config, service, extra_line).await
             }
             #[cfg(feature = "self-update")]
             CliProcess::Update(update) => {
@@ -175,7 +190,8 @@ impl App {
         let keyboard_enhancement = config.tui.keyboard_enhancement;
         self.active_component = it
             .process
-            .into_component(config, service, inline, self.cancellation_token.clone())?;
+            .into_component(config, service, inline, self.cancellation_token.clone())
+            .await?;
 
         // Initialize and peek into the component, in case we can give a straight result
         let peek_action = self.active_component.init_and_peek().await?;

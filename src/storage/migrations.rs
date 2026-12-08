@@ -278,6 +278,17 @@ const MIGRATION_SLICE: &[M<'_>] = &[
         CREATE INDEX idx_release_published_at ON release_info(published_at);
         "#,
     ),
+    // Migration 7: Create workspace_trust table
+    M::up(
+        r#"CREATE TABLE workspace_trust (
+            path TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL,
+            completions_hash TEXT NULL,
+            completions_json TEXT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime() || '.000+00:00')
+        );
+        "#,
+    ),
 ];
 
 #[cfg(test)]

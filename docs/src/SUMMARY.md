@@ -45,6 +45,11 @@
     - [new](./reference/completion_new.md)
     - [list](./reference/completion_list.md)
     - [delete](./reference/completion_delete.md)
+  - [trust](./reference/trust.md)
+    - [allow](./reference/trust_allow.md)
+    - [deny](./reference/trust_deny.md)
+    - [reset](./reference/trust_reset.md)
+    - [list](./reference/trust_list.md)
   - [update](./reference/update.md)
   - [changelog](./reference/changelog.md)
 

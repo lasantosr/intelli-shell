@@ -10,6 +10,10 @@ impl Process for QueryProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> color_eyre::Result<ProcessOutput> {
+        service
+            .load_workspace_items(&config.trusted_paths, false)
+            .await
+            .map_err(AppError::into_report)?;
         let sql = self.sql.contents()?;
         match service.query(sql).await {
             Ok(output) => Ok(ProcessOutput::success().stdout(output)),

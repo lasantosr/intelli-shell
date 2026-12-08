@@ -14,6 +14,7 @@ pub mod completion_list;
 pub mod edit;
 pub mod pick;
 pub mod search;
+pub mod trust;
 pub mod variable;
 
 /// Defines the behavior for a UI component within the application.

@@ -244,6 +244,15 @@ pub enum UserFacingError {
     /// An HTTP request to fetch releases has failed
     #[strum(to_string = "Couldn't fetch GitHub releases: {0}")]
     ReleaseRequestFailed(String),
+    /// The target path for a trust command does not exist
+    #[strum(to_string = "Path not found: {0}")]
+    TrustPathNotFound(String),
+    /// No `.intellishell` file or directory was found at the target path
+    #[strum(to_string = "Workspace .intellishell not found at: {0}")]
+    TrustIntellishellNotFound(String),
+    /// The target path is invalid for the requested trust operation
+    #[strum(to_string = "Invalid trust path: {0}")]
+    TrustInvalidPath(String),
 }
 
 impl AppError {
