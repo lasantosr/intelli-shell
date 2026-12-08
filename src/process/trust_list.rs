@@ -47,13 +47,13 @@ impl Process for TrustListProcess {
                         "  {} {}{}\n",
                         styles.deny.apply("•"),
                         styles.deny.apply("!"),
-                        styles.primary.apply(pattern)
+                        styles.primary.apply(escape_control_chars(pattern))
                     ));
                 } else {
                     out.push_str(&format!(
                         "  {} {}\n",
                         styles.allow.apply("•"),
-                        styles.primary.apply(rule)
+                        styles.primary.apply(escape_control_chars(rule))
                     ));
                 }
             }
@@ -379,15 +379,26 @@ mod tests {
             .await
             .unwrap();
 
+        let config = Config {
+            trusted_paths: vec![
+                "/tmp/allow\x1b[31mFAKE\n[DENY]".to_string(),
+                "!/tmp/deny\x1b[32mFAKE\r\n[ALLOW]".to_string(),
+            ],
+            ..Default::default()
+        };
+
         let out = extract_output(
             TrustListProcess
-                .execute(Config::default(), service, CancellationToken::new())
+                .execute(config, service, CancellationToken::new())
                 .await
                 .unwrap(),
         );
         assert!(!out.failed);
         let stdout = out.stdout.unwrap();
         assert!(!stdout.contains("\x1b[31mFAKE"));
+        assert!(!stdout.contains("\x1b[32mFAKE"));
+        assert!(stdout.contains(r"\u{1b}[31mFAKE\n[DENY]"));
+        assert!(stdout.contains(r"\u{1b}[32mFAKE\r\n[ALLOW]"));
         assert!(stdout.contains(r"\u{1b}[31mFAKE\n[ALLOW]"));
     }
 }
