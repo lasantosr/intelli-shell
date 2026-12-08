@@ -20,7 +20,8 @@ intelli-shell trust allow [OPTIONS] [PATH]
 - `--file`
 
   Trusts only the current normalized completions content hash instead of the whole folder. If the completions change later,
-  IntelliShell will prompt again and show a diff.
+  interactive commands will prompt again and show a diff, while non-interactive commands will skip the newly untrusted
+  completions until you approve them.
 
 ## Examples
 

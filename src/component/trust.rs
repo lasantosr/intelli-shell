@@ -236,9 +236,11 @@ impl Component for TrustPromptComponent {
 
         // Completions list / diff
         let completion_lines = self.build_completion_lines(&current);
-        let total_lines = completion_lines.len() as u16;
         let border_height = if self.inline { 1 } else { 2 };
+        let border_width = if self.inline { 0 } else { 2 };
         let inner_height = completions_area.height.saturating_sub(border_height);
+        let inner_width = completions_area.width.saturating_sub(border_width);
+        let total_lines = wrapped_line_count(&completion_lines, inner_width);
         state.max_scroll = total_lines.saturating_sub(inner_height);
         state.scroll_offset = state.scroll_offset.min(state.max_scroll);
 
@@ -484,6 +486,68 @@ impl TrustPromptComponent {
     }
 }
 
+/// Counts the number of visual rows `lines` occupy when word-wrapped (`Wrap { trim: false }`) to `width`.
+fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> u16 {
+    use unicode_width::UnicodeWidthChar;
+
+    let max_width = width as usize;
+    if max_width == 0 {
+        return lines.len().min(u16::MAX as usize) as u16;
+    }
+
+    let mut total_rows: usize = 0;
+    for line in lines {
+        let mut row_width: usize = 0;
+        let mut rows: usize = 1;
+        let mut word_width: usize = 0;
+
+        for span in &line.spans {
+            for ch in span.content.chars() {
+                let ch_width = ch.width().unwrap_or(0);
+                if ch.is_whitespace() {
+                    // Flush pending word
+                    if word_width > 0 {
+                        if row_width + word_width > max_width && row_width > 0 {
+                            rows += 1;
+                            row_width = word_width;
+                        } else {
+                            row_width += word_width;
+                        }
+                        word_width = 0;
+                    }
+                    // Place whitespace
+                    if row_width + ch_width > max_width {
+                        rows += 1;
+                        row_width = ch_width;
+                    } else {
+                        row_width += ch_width;
+                    }
+                } else if word_width + ch_width > max_width {
+                    // Word itself exceeds max_width: flush current row if non-empty, then wrap mid-word
+                    if row_width > 0 {
+                        rows += 1;
+                        row_width = 0;
+                    }
+                    if word_width > 0 {
+                        rows += 1;
+                    }
+                    word_width = ch_width;
+                } else {
+                    word_width += ch_width;
+                }
+            }
+        }
+
+        if word_width > 0 && row_width + word_width > max_width && row_width > 0 {
+            rows += 1;
+        }
+
+        total_rows = total_rows.saturating_add(rows);
+    }
+
+    total_rows.min(u16::MAX as usize) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
@@ -625,5 +689,15 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn test_wrapped_line_count_accounts_for_long_lines() {
+        let lines = vec![
+            Line::from("short"),
+            Line::from("git for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin"),
+        ];
+        assert_eq!(wrapped_line_count(&lines, 20), 5);
+        assert_eq!(wrapped_line_count(&lines, 100), 2);
     }
 }

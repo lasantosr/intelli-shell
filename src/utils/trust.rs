@@ -21,7 +21,11 @@ pub fn home_intellishell_path() -> Option<PathBuf> {
 pub fn system_intellishell_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        PathBuf::from(r"C:\ProgramData\.intellishell")
+        let program_data = std::env::var_os("ProgramData")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        program_data.join(".intellishell")
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -50,9 +54,9 @@ pub fn is_implicit_global_location(workspace_path: &Path) -> bool {
 /// Resolves a user-provided path (or current working directory) into a canonical workspace directory path.
 ///
 /// Accepts either a workspace directory or a `.intellishell` file/directory inside it.
-pub fn resolve_workspace_path(path: Option<PathBuf>) -> Result<PathBuf> {
+pub async fn resolve_workspace_path(path: Option<PathBuf>) -> Result<PathBuf> {
     let workspace_path_raw = path.unwrap_or_else(|| PathBuf::from(get_working_dir()));
-    if !workspace_path_raw.exists() {
+    if !tokio::fs::try_exists(&workspace_path_raw).await.unwrap_or(false) {
         return Err(UserFacingError::TrustPathNotFound(workspace_path_raw.display().to_string()).into());
     }
 
@@ -61,11 +65,13 @@ pub fn resolve_workspace_path(path: Option<PathBuf>) -> Result<PathBuf> {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        return fs::canonicalize(parent)
+        return tokio::fs::canonicalize(parent)
+            .await
             .map_err(|_| UserFacingError::TrustInvalidPath(workspace_path_raw.display().to_string()).into());
     }
 
-    let resolved = fs::canonicalize(&workspace_path_raw)
+    let resolved = tokio::fs::canonicalize(&workspace_path_raw)
+        .await
         .map_err(|_| UserFacingError::TrustPathNotFound(workspace_path_raw.display().to_string()))?;
 
     if resolved.file_name().and_then(|n| n.to_str()) == Some(".intellishell") {
@@ -73,7 +79,7 @@ pub fn resolve_workspace_path(path: Option<PathBuf>) -> Result<PathBuf> {
             .parent()
             .map(Path::to_path_buf)
             .ok_or_else(|| UserFacingError::TrustInvalidPath(resolved.display().to_string()).into())
-    } else if resolved.is_file() {
+    } else if tokio::fs::metadata(&resolved).await.is_ok_and(|m| m.is_file()) {
         Err(UserFacingError::TrustInvalidPath(resolved.display().to_string()).into())
     } else {
         Ok(resolved)
@@ -101,11 +107,16 @@ pub fn config_auto_trust_warning(config: &Config, workspace_path: &Path) -> Opti
     None
 }
 
-/// Normalizes a path into a forward-slash string for glob matching, stripping Windows UNC `\\?\` prefix if present.
+/// Normalizes a path into a forward-slash string for glob matching, stripping Windows extended-length
+/// `\\?\` and `\\?\UNC\` prefixes if present.
 fn normalize_path_for_glob(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    stripped.replace('\\', "/")
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!("//{}", unc.replace('\\', "/"))
+    } else {
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        stripped.replace('\\', "/")
+    }
 }
 
 /// Expands a leading `~` or `~/` in a rule using the given home directory (or `BaseDirs` if not provided).
@@ -145,6 +156,15 @@ pub fn matches_trusted_paths(workspace_path: &Path, rules: &[String]) -> bool {
 }
 
 fn matches_trusted_paths_with_home(workspace_path: &Path, rules: &[String], home_dir: Option<&Path>) -> bool {
+    matches_trusted_paths_with_options(workspace_path, rules, home_dir, cfg!(windows))
+}
+
+fn matches_trusted_paths_with_options(
+    workspace_path: &Path,
+    rules: &[String],
+    home_dir: Option<&Path>,
+    case_insensitive: bool,
+) -> bool {
     let ws_norm = normalize_path_for_glob(workspace_path);
     let intellishell_norm = normalize_path_for_glob(&workspace_path.join(".intellishell"));
 
@@ -166,7 +186,11 @@ fn matches_trusted_paths_with_home(workspace_path: &Path, rules: &[String], home
             continue;
         };
 
-        let glob = match GlobBuilder::new(&pattern).literal_separator(true).build() {
+        let glob = match GlobBuilder::new(&pattern)
+            .literal_separator(true)
+            .case_insensitive(case_insensitive)
+            .build()
+        {
             Ok(g) => g.compile_matcher(),
             Err(err) => {
                 tracing::warn!("Invalid glob pattern in trusted_paths '{raw_rule}': {err}");
@@ -258,8 +282,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_resolve_workspace_path_handles_directories_files_and_dot() {
+    #[tokio::test]
+    async fn test_resolve_workspace_path_handles_directories_files_and_dot() {
         let tmp = TempDirGuard::new("resolve-ws");
         let repo_a = tmp.0.join("repo-a");
         let intellishell_dir = repo_a.join(".intellishell");
@@ -267,15 +291,21 @@ mod tests {
         fs::create_dir_all(&intellishell_dir).unwrap();
         fs::write(&other_file, "hello").unwrap();
 
-        assert_eq!(resolve_workspace_path(Some(repo_a.clone())).unwrap(), repo_a);
-        assert_eq!(resolve_workspace_path(Some(intellishell_dir.clone())).unwrap(), repo_a);
-        assert_eq!(resolve_workspace_path(Some(intellishell_dir.join("."))).unwrap(), repo_a);
-        assert!(resolve_workspace_path(Some(other_file)).is_err());
+        assert_eq!(resolve_workspace_path(Some(repo_a.clone())).await.unwrap(), repo_a);
+        assert_eq!(
+            resolve_workspace_path(Some(intellishell_dir.clone())).await.unwrap(),
+            repo_a
+        );
+        assert_eq!(
+            resolve_workspace_path(Some(intellishell_dir.join("."))).await.unwrap(),
+            repo_a
+        );
+        assert!(resolve_workspace_path(Some(other_file)).await.is_err());
     }
 
     #[cfg(unix)]
-    #[test]
-    fn test_resolve_workspace_path_symlinked_intellishell_uses_actual_parent() {
+    #[tokio::test]
+    async fn test_resolve_workspace_path_symlinked_intellishell_uses_actual_parent() {
         let tmp = TempDirGuard::new("resolve-ws-symlink");
         let repo_a = tmp.0.join("repo-a");
         let repo_b = tmp.0.join("repo-b");
@@ -287,7 +317,7 @@ mod tests {
         let symlink_intellishell = repo_a.join(".intellishell");
         std::os::unix::fs::symlink(&target_file, &symlink_intellishell).unwrap();
 
-        assert_eq!(resolve_workspace_path(Some(symlink_intellishell)).unwrap(), repo_a);
+        assert_eq!(resolve_workspace_path(Some(symlink_intellishell)).await.unwrap(), repo_a);
 
         // A differently-named symlink pointing to repo-b/.intellishell resolves to repo-b
         let repo_b_intellishell = repo_b.join(".intellishell");
@@ -295,6 +325,29 @@ mod tests {
         let custom_symlink = repo_a.join("custom-link");
         std::os::unix::fs::symlink(&repo_b_intellishell, &custom_symlink).unwrap();
 
-        assert_eq!(resolve_workspace_path(Some(custom_symlink)).unwrap(), repo_b);
+        assert_eq!(resolve_workspace_path(Some(custom_symlink)).await.unwrap(), repo_b);
+    }
+
+    #[test]
+    fn test_normalize_path_for_glob_strips_windows_prefixes() {
+        assert_eq!(
+            normalize_path_for_glob(Path::new(r"\\?\C:\Users\Alice\repo")),
+            "C:/Users/Alice/repo"
+        );
+        assert_eq!(
+            normalize_path_for_glob(Path::new(r"\\?\UNC\server\share\repo")),
+            "//server/share/repo"
+        );
+    }
+
+    #[test]
+    fn test_trusted_paths_case_insensitive_matching() {
+        let rules = vec!["C:/Users/Alice/Repos/**".to_string()];
+        assert!(matches_trusted_paths_with_options(
+            Path::new("c:/users/alice/repos/my-project"),
+            &rules,
+            None,
+            true,
+        ));
     }
 }

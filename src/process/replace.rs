@@ -20,10 +20,6 @@ impl Process for VariableReplaceProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
-        service
-            .load_workspace_items(&config.trusted_paths, false)
-            .await
-            .map_err(AppError::into_report)?;
         match service.replace_command_variables(self.command.into_inner(), self.values, self.use_env) {
             Ok(command) => Ok(ProcessOutput::success().stdout(&command).fileout(command)),
             Err(missing) => Ok(ProcessOutput::fail().stderr(format_error!(

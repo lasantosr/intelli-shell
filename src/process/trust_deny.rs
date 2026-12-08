@@ -89,8 +89,10 @@ mod tests {
         fs::create_dir_all(&repo_dir).unwrap();
 
         let service = test_service().await;
-        let mut config = Config::default();
-        config.trusted_paths = vec![format!("{}/**", tmp.0.display())];
+        let config = Config {
+            trusted_paths: vec![format!("{}/**", tmp.0.display())],
+            ..Default::default()
+        };
 
         let out = extract_output(
             TrustDenyProcess { path: Some(repo_dir) }

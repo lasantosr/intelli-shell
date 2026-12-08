@@ -3,7 +3,7 @@ Examples:
   intelli-shell trust allow
 
   # Trust all completions in a specific repository directory
-  intelli-shell trust allow ~/repos/my-project
+  intelli-shell trust allow ./my-project
 
   # Trust only the current completions content hash of .intellishell
   intelli-shell trust allow --file

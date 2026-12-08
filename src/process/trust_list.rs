@@ -71,7 +71,7 @@ impl Process for TrustListProcess {
             for rec in records {
                 let updated = rec.updated_at.with_timezone(&Local).format("%Y-%m-%d %H:%M");
                 let updated_str = styles.secondary.apply(format!("(updated {updated})"));
-                let path = styles.primary.apply(&rec.path);
+                let path = styles.primary.apply(escape_control_chars(&rec.path));
 
                 match rec.kind {
                     WorkspaceTrustKind::FolderAllow => {
@@ -98,9 +98,13 @@ impl Process for TrustListProcess {
                             out.push_str(&format!("    {}\n", styles.secondary.apply("(0 completions)")));
                         } else {
                             for c in completions {
+                                let variable = escape_control_chars(&c.variable);
+                                let provider = escape_control_chars(&c.provider);
                                 let line = match c.root_cmd {
-                                    Some(root) => format!("$ ({root}) {}: {}", c.variable, c.provider),
-                                    None => format!("$ {}: {}", c.variable, c.provider),
+                                    Some(root) => {
+                                        format!("$ ({}) {variable}: {provider}", escape_control_chars(&root))
+                                    }
+                                    None => format!("$ {variable}: {provider}"),
                                 };
                                 out.push_str(&format!("    {}\n", styles.secondary.apply(line)));
                             }
@@ -112,6 +116,20 @@ impl Process for TrustListProcess {
 
         Ok(ProcessOutput::success().stdout(out.trim_end().to_string()))
     }
+}
+
+/// Escapes ASCII/Unicode control characters (including ESC, newlines, carriage returns) so
+/// untrusted workspace strings cannot inject terminal control sequences.
+fn escape_control_chars(s: &str) -> String {
+    let mut escaped = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_control() {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
 }
 
 /// Orders records as: denied folders, allowed folders, allowed files; newest first within each group.
@@ -321,8 +339,10 @@ mod tests {
     #[tokio::test]
     async fn test_trust_list_empty_sections() {
         let service = test_service().await;
-        let mut config = Config::default();
-        config.trusted_paths = Vec::new();
+        let config = Config {
+            trusted_paths: Vec::new(),
+            ..Default::default()
+        };
 
         let out = extract_output(
             TrustListProcess
@@ -336,5 +356,38 @@ mod tests {
             plain,
             "Trusted paths (from config)\n  (none)\n\nStored decisions (from internal state)\n  (none)"
         );
+    }
+
+    #[tokio::test]
+    async fn test_trust_list_escapes_control_sequences_in_provider() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        let service = IntelliShellService::new(
+            storage.clone(),
+            SearchTuning::default(),
+            AiConfig::default(),
+            std::env::temp_dir(),
+            false,
+        );
+        let json = serde_json::to_string(&vec![crate::model::TrustedCompletion {
+            root_cmd: Some("git".to_string()),
+            variable: "branch".to_string(),
+            provider: "echo ok\x1b[31mFAKE\n[ALLOW]".to_string(),
+        }])
+        .unwrap();
+        storage
+            .upsert_workspace_file_trust("/tmp/repo", "hash", &json)
+            .await
+            .unwrap();
+
+        let out = extract_output(
+            TrustListProcess
+                .execute(Config::default(), service, CancellationToken::new())
+                .await
+                .unwrap(),
+        );
+        assert!(!out.failed);
+        let stdout = out.stdout.unwrap();
+        assert!(!stdout.contains("\x1b[31mFAKE"));
+        assert!(stdout.contains(r"\u{1b}[31mFAKE\n[ALLOW]"));
     }
 }

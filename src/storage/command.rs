@@ -37,6 +37,7 @@ impl SqliteStorage {
 
                 let tx = conn.transaction()?;
 
+                static COMMAND_CMD_UNIQUE_RE: Lazy<Regex> = lazy_regex!(r"(?i)\bcmd\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b");
                 static VARIABLE_COMPLETION_UNIQUE_RE: Lazy<Regex> =
                     lazy_regex!(r"(?i),\s*UNIQUE\s*\(\s*flat_root_cmd\s*,\s*flat_variable\s*\)");
 
@@ -48,6 +49,14 @@ impl SqliteStorage {
                         .replace("CREATE TABLE ", "CREATE TEMP TABLE ")
                         .replace("CREATE VIRTUAL TABLE ", "CREATE VIRTUAL TABLE temp.")
                         .replace("CREATE TRIGGER ", "CREATE TEMP TRIGGER ");
+                    if temp_schema.contains("CREATE TEMP TABLE workspace_command") {
+                        // Strip inline UNIQUE on cmd so the same command can exist across multiple workspaces
+                        let stripped = COMMAND_CMD_UNIQUE_RE.replace(&temp_schema, "cmd TEXT NOT NULL");
+                        if stripped == temp_schema {
+                            return Err(eyre!("Expected cmd TEXT NOT NULL UNIQUE constraint in command schema").into());
+                        }
+                        temp_schema = stripped.into_owned();
+                    }
                     if temp_schema.contains("CREATE TEMP TABLE workspace_variable_completion") {
                         // SQLite cannot drop an inline UNIQUE constraint via ALTER TABLE, so strip it here
                         // before adding workspace_path and the per-workspace unique index below
@@ -74,7 +83,12 @@ impl SqliteStorage {
                     "ALTER TABLE temp.workspace_variable_completion ADD COLUMN workspace_path TEXT NULL",
                     [],
                 )?;
-                // Replace the stripped 2-column UNIQUE constraint with a per-workspace unique index
+                // Replace the stripped UNIQUE constraints with per-workspace unique indexes
+                tx.execute(
+                    "CREATE UNIQUE INDEX temp.idx_workspace_command_unique ON workspace_command (cmd, \
+                     COALESCE(workspace_path, ''))",
+                    [],
+                )?;
                 tx.execute(
                     "CREATE UNIQUE INDEX temp.idx_workspace_completion_unique ON workspace_variable_completion \
                      (flat_root_cmd, flat_variable, COALESCE(workspace_path, ''))",
@@ -106,6 +120,7 @@ impl SqliteStorage {
                     FROM workspace_command
                     WHERE TRIM(cmd) = TRIM(?1)
                       AND NOT EXISTS (SELECT 1 FROM command WHERE TRIM(cmd) = TRIM(?1))
+                    ORDER BY workspace_path IS NULL ASC
                     LIMIT 1
                 "#;
                 tracing::trace!("Finding workspace path for command:\n{query}");

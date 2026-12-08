@@ -176,7 +176,7 @@ impl IntelliShellService {
     /// Persists a `folder_allow` trust record for the workspace resolved from `path`.
     #[instrument(skip_all)]
     pub async fn trust_allow_folder(&self, path: Option<PathBuf>) -> Result<String> {
-        let workspace_path = resolve_workspace_path(path)?;
+        let workspace_path = resolve_workspace_path(path).await?;
         let ws_key = workspace_path.to_string_lossy().into_owned();
         self.storage.upsert_workspace_folder_trust(&ws_key, true).await?;
         Ok(ws_key)
@@ -186,15 +186,20 @@ impl IntelliShellService {
     /// for the workspace resolved from `path`.
     #[instrument(skip_all)]
     pub async fn trust_allow_file(&self, path: Option<PathBuf>) -> Result<(String, usize)> {
-        let workspace_path = resolve_workspace_path(path)?;
+        let workspace_path = resolve_workspace_path(path).await?;
         let intellishell_path = workspace_path.join(".intellishell");
-        if !intellishell_path.exists() {
+        if !tokio::fs::try_exists(&intellishell_path).await? {
             return Err(UserFacingError::TrustIntellishellNotFound(intellishell_path.display().to_string()).into());
         }
 
-        let mut seen_files = HashSet::new();
-        let mut files = Vec::new();
-        collect_intellishell_files_from_location(&intellishell_path, &mut seen_files, &mut files);
+        let scan_path = intellishell_path.clone();
+        let files = tokio::task::spawn_blocking(move || {
+            let mut seen_files = HashSet::new();
+            let mut files = Vec::new();
+            collect_intellishell_files_from_location(&scan_path, &mut seen_files, &mut files);
+            files
+        })
+        .await?;
 
         let mut completions = Vec::new();
         for (file_path, tag_name) in files {
@@ -223,7 +228,7 @@ impl IntelliShellService {
     /// Persists a `folder_deny` record for the workspace resolved from `path`.
     #[instrument(skip_all)]
     pub async fn trust_deny_folder(&self, path: Option<PathBuf>) -> Result<String> {
-        let workspace_path = resolve_workspace_path(path)?;
+        let workspace_path = resolve_workspace_path(path).await?;
         let ws_key = workspace_path.to_string_lossy().into_owned();
         self.storage.upsert_workspace_folder_trust(&ws_key, false).await?;
         Ok(ws_key)
@@ -232,7 +237,7 @@ impl IntelliShellService {
     /// Deletes the SQLite trust/deny record for the workspace resolved from `path`, returning it to Unknown state.
     #[instrument(skip_all)]
     pub async fn trust_reset_path(&self, path: Option<PathBuf>) -> Result<(String, usize)> {
-        let workspace_path = resolve_workspace_path(path)?;
+        let workspace_path = resolve_workspace_path(path).await?;
         let ws_key = workspace_path.to_string_lossy().into_owned();
         let deleted = self.storage.delete_workspace_trust(&ws_key).await?;
         Ok((ws_key, deleted))

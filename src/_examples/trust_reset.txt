@@ -3,7 +3,7 @@ Examples:
   intelli-shell trust reset
 
   # Reset trust state for a specific directory back to Unknown
-  intelli-shell trust reset ~/repos/my-project
+  intelli-shell trust reset ./my-project
 
   # Reset all SQLite workspace trust entries
   intelli-shell trust reset --all

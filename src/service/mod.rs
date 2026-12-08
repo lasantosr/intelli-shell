@@ -121,7 +121,8 @@ impl IntelliShellService {
         }
 
         let working_dir = PathBuf::from(get_working_dir());
-        let workspace_locations = find_workspace_locations(&working_dir, true);
+        let workspace_locations =
+            tokio::task::spawn_blocking(move || find_workspace_locations(&working_dir, true)).await?;
         self.load_workspace_locations(workspace_locations, trusted_paths, interactive)
             .await
     }

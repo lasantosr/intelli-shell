@@ -318,20 +318,26 @@ fn prepare_command_insert_stmt<'a>(
     } else {
         ("", "")
     };
+    let conflict_target = match target {
+        ImportTarget::User => "(cmd)",
+        ImportTarget::Workspace { .. } => "(cmd, COALESCE(workspace_path, ''))",
+    };
     let (insert_verb, on_conflict) = if overwrite {
         (
             "INSERT",
-            r#"ON CONFLICT (cmd) DO UPDATE SET
+            format!(
+                r#"ON CONFLICT {conflict_target} DO UPDATE SET
                     alias = COALESCE(excluded.alias, alias),
                     cmd = excluded.cmd,
                     flat_cmd = excluded.flat_cmd,
                     description = COALESCE(excluded.description, description),
                     flat_description = COALESCE(excluded.flat_description, flat_description),
                     tags = COALESCE(excluded.tags, tags),
-                    updated_at = excluded.created_at"#,
+                    updated_at = excluded.created_at"#
+            ),
         )
     } else {
-        ("INSERT OR IGNORE", "")
+        ("INSERT OR IGNORE", String::new())
     };
     let query = format!(
         r#"{insert_verb} INTO {table} (
@@ -364,20 +370,26 @@ fn prepare_completion_insert_stmt<'a>(
     } else {
         ("", "")
     };
+    let conflict_target = match target {
+        ImportTarget::User => "(flat_root_cmd, flat_variable)",
+        ImportTarget::Workspace { .. } => "(flat_root_cmd, flat_variable, COALESCE(workspace_path, ''))",
+    };
     let (insert_verb, on_conflict) = if overwrite {
         (
             "INSERT",
-            r#"ON CONFLICT (flat_root_cmd, flat_variable) DO UPDATE SET
+            format!(
+                r#"ON CONFLICT {conflict_target} DO UPDATE SET
                     source = excluded.source,
                     root_cmd = excluded.root_cmd,
                     flat_root_cmd = excluded.flat_root_cmd,
                     variable = excluded.variable,
                     flat_variable = excluded.flat_variable,
                     suggestions_provider = excluded.suggestions_provider,
-                    updated_at = excluded.created_at"#,
+                    updated_at = excluded.created_at"#
+            ),
         )
     } else {
-        ("INSERT OR IGNORE", "")
+        ("INSERT OR IGNORE", String::new())
     };
     let query = format!(
         r#"{insert_verb} INTO {table} (
