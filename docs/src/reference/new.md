@@ -2,12 +2,12 @@
 
 The `new` command bookmarks a new command in your IntelliShell library.
 
-While commands are typically bookmarked interactively using the <kbd>Ctrl</kbd>+<kbd>B</kbd> hotkey, this command provides
-a **non-interactive** way to add new entries. This is particularly useful for scripting, batch-importing from other tools,
-or when you want to add a command without breaking your terminal flow.
+While commands are typically bookmarked interactively using the <kbd>Ctrl</kbd>+<kbd>B</kbd> hotkey, this command
+provides a **non-interactive** way to add new entries. This is particularly useful for scripting, batch-importing from
+other tools, or when you want to add a command without breaking your terminal flow.
 
->💡 **Tip**: Can't remember the exact command details? While in the interactive TUI, you can press <kbd>Ctrl</kbd>+<kbd>X</kbd>
-> with a natural language description to prompt AI for a command.
+> 💡 **Tip**: Can't remember the exact command details? While in the interactive TUI, you can press
+> <kbd>Ctrl</kbd>+<kbd>X</kbd> with a natural language description to prompt AI for a command.
 
 ## Usage
 

@@ -72,7 +72,8 @@ A playful variation on the default theme, bringing a vibrant and retro feel to y
 
 ### Gruvbox
 
-A theme inspired by the popular [Gruvbox](https://github.com/morhetz/gruvbox) color scheme, featuring a warm, retro feel.
+A theme inspired by the popular [Gruvbox](https://github.com/morhetz/gruvbox) color scheme, featuring a warm, retro
+feel.
 
 ![Gruvbox Theme Preview](../images/theme_3_gruvbox.gif)
 

@@ -1,4 +1,4 @@
-use color_eyre::Result;
+use color_eyre::{Result, eyre::eyre};
 use crossterm::event::MouseEventKind;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
@@ -7,10 +7,18 @@ use crate::{
     cli::{CliProcess, CompletionProcess, Interactive, TrustProcess},
     component::{Component, EmptyComponent},
     config::{Config, KeyBindingsConfig},
-    process::{InteractiveProcess, Process, ProcessOutput},
+    errors::AppError,
+    format_error,
+    process::{self, InteractiveProcess, Process, ProcessOutput},
     service::IntelliShellService,
     tui::{Event, Tui},
 };
+
+#[cfg(feature = "remote")]
+mod remote_dispatcher;
+
+#[cfg(feature = "remote")]
+pub use remote_dispatcher::AppLocalCommandDispatcher;
 
 /// Represents actions that components or the application can signal to change the application state or flow.
 #[derive(Default)]
@@ -53,6 +61,62 @@ impl App {
         extra_line: bool,
     ) -> Result<ProcessOutput> {
         match process {
+            #[cfg(feature = "remote")]
+            CliProcess::Ssh(ssh) => {
+                tracing::info!("Running 'ssh' REPL process");
+                tracing::debug!("Options: {:?}", ssh);
+                self.run_non_interactive(ssh, config, service, extra_line).await
+            }
+            other => self.dispatch_process(config, service, other, extra_line).await,
+        }
+    }
+
+    /// Executes a CLI subcommand from inside an active remote REPL session.
+    ///
+    /// Nested remote sessions and local-only commands (such as `init`) are rejected.
+    #[cfg(feature = "remote")]
+    #[instrument(skip_all)]
+    pub(super) async fn run_in_remote_session(
+        self,
+        config: Config,
+        service: IntelliShellService,
+        process: CliProcess,
+        extra_line: bool,
+    ) -> Result<ProcessOutput> {
+        match process {
+            CliProcess::Init(_) => Ok(ProcessOutput::fail().stderr(format_error!(
+                config.theme,
+                "Shell init script generation is only supported directly from your local terminal shell."
+            ))),
+            CliProcess::Ssh(_) => Ok(ProcessOutput::fail().stderr(format_error!(
+                config.theme,
+                "Already inside an active remote SSH session."
+            ))),
+            other => self.dispatch_process(config, service, other, extra_line).await,
+        }
+    }
+
+    /// Dispatches a non-session CLI subcommand (both headless and interactive TUI commands).
+    #[instrument(skip_all)]
+    async fn dispatch_process(
+        self,
+        config: Config,
+        service: IntelliShellService,
+        process: CliProcess,
+        extra_line: bool,
+    ) -> Result<ProcessOutput> {
+        match process {
+            CliProcess::Init(_) => Err(eyre!("Init process must be handled before dispatch_process")),
+            #[cfg(feature = "remote")]
+            CliProcess::Ssh(_) => Err(eyre!("Remote session process must be handled before dispatch_process")),
+            CliProcess::Config(config_proc) => {
+                tracing::info!("Running 'config' process");
+                process::execute_config(&config_proc, &config).await
+            }
+            CliProcess::Logs(logs_proc) => {
+                tracing::info!("Running 'logs' process");
+                process::execute_logs(&logs_proc, &config, None).await
+            }
             #[cfg(debug_assertions)]
             CliProcess::Query(query_process) => {
                 tracing::info!("Running 'query' process");
@@ -60,7 +124,6 @@ impl App {
                 self.run_non_interactive(query_process, config, service, extra_line)
                     .await
             }
-            CliProcess::Init(_) | CliProcess::Config(_) | CliProcess::Logs(_) => unreachable!("Handled in main"),
             CliProcess::New(bookmark_command) => {
                 tracing::info!("Running 'new' process");
                 tracing::debug!("Options: {:?}", bookmark_command);
@@ -168,7 +231,12 @@ impl App {
         if extra_line {
             println!();
         }
-        process.execute(config, service, self.cancellation_token).await
+        let theme = config.theme.clone();
+        match process.execute(config, service, self.cancellation_token).await {
+            Ok(output) => Ok(output),
+            Err(AppError::UserFacing(err)) => Ok(ProcessOutput::fail().stderr(format_error!(theme, "{err}"))),
+            Err(AppError::Unexpected(report)) => Err(report),
+        }
     }
 
     /// Executes a process that might require an interactive TUI
@@ -188,10 +256,18 @@ impl App {
         let inline = it.opts.inline || (!it.opts.full_screen && config.inline);
         let keybindings = config.keybindings.clone();
         let keyboard_enhancement = config.tui.keyboard_enhancement;
-        self.active_component = it
+        let theme = config.theme.clone();
+        self.active_component = match it
             .process
             .into_component(config, service, inline, self.cancellation_token.clone())
-            .await?;
+            .await
+        {
+            Ok(component) => component,
+            Err(AppError::UserFacing(err)) => {
+                return Ok(ProcessOutput::fail().stderr(format_error!(theme, "{err}")));
+            }
+            Err(AppError::Unexpected(report)) => return Err(report),
+        };
 
         // Initialize and peek into the component, in case we can give a straight result
         let peek_action = self.active_component.init_and_peek().await?;

@@ -128,3 +128,9 @@ pub mod utils;
 /// This module provides the client for the application's AI-powered features, such as generating, fixing, and
 /// explaining shell commands. It defines a common interface for interacting with different AI providers.
 pub mod ai;
+
+/// Remote session architecture and interactive REPL services.
+///
+/// This module manages interactive remote shell sessions, OpenSSH multiplexing transports,
+/// ANSI OSC 133 / OSC 1337 protocol decoding, and terminal raw mode orchestration.
+pub mod remote;

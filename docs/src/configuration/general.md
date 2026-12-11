@@ -27,8 +27,8 @@ For more direct control, especially in containerized or portable environments, y
 environment variable. If set, this variable must contain the **full path** to your database file, not just a
 directory.
 
-This variable takes precedence over the `data_dir` setting just for the database, and IntelliShell will use the specified
-file for all database operations.
+This variable takes precedence over the `data_dir` setting just for the database, and IntelliShell will use the
+specified file for all database operations.
 
 ```sh
 # Example for Linux/macOS
@@ -72,6 +72,8 @@ automatically trusted without prompting.
 - Prefix a pattern with `!` to negate auto-trust so matching paths fall back to SQLite trust records or the
   interactive prompt (useful for excluding subdirectories inside a broader `**` rule).
 - Workspace paths are canonicalized before matching.
+- Remote workspaces can be matched with URI patterns (for example, `ssh://alice@prod/opt/**`). Plain path rules apply
+  only to local paths, and scheme-prefixed URI rules apply only to remote workspaces.
 
 ```toml
 {{#include ../../../default_config.toml:trusted_paths}}
@@ -81,8 +83,10 @@ automatically trusted without prompting.
 
 The `[tui]` section configures the underlying interactive Terminal User Interface (TUI) options.
 
-- **`keyboard_enhancement`**: If set to `true`, the application requests the terminal for advanced keyboard events (like detecting key releases or complex combinations like `Ctrl+Enter`) if the emulator supports the Kitty Protocol.
-  - This defaults to `false` on macOS because the Kitty protocol bypasses macOS's Option-key composition, which breaks `AltGr`/`Option` dead keys.
+- **`keyboard_enhancement`**: If set to `true`, the application requests the terminal for advanced keyboard events (like
+  detecting key releases or complex combinations like `Ctrl+Enter`) if the emulator supports the Kitty Protocol.
+  - This defaults to `false` on macOS because the Kitty protocol bypasses macOS's Option-key composition, which breaks
+    `AltGr`/`Option` dead keys.
   - On other platforms, it defaults to `true`.
 
 ```toml
@@ -132,17 +136,21 @@ Note that if the `INTELLI_LOG` environment variable is set, it will override the
 
 ## Destructive Commands
 
-The `[destructive]` section configures how IntelliShell detects potentially dangerous or destructive commands to provide visual warning feedback (such as highlighting them in warning colors) before execution.
+The `[destructive]` section configures how IntelliShell detects potentially dangerous or destructive commands to provide
+visual warning feedback (such as highlighting them in warning colors) before execution.
 
 IntelliShell uses a dual-layer approach for detecting destructive commands:
 
-1. **Tag-Based Detection (Always-On):** Any command containing the hashtag `#destructive` is always identified as destructive. This represents explicit user intent and has near-zero performance cost.
-2. **Config-Based Regex Detection:** If the command does not have the `#destructive` tag, its trimmed shell segments are matched against the regular expressions configured under `patterns`.
+1. **Tag-Based Detection (Always-On):** Any command containing the hashtag `#destructive` is always identified as
+   destructive. This represents explicit user intent and has near-zero performance cost.
+2. **Config-Based Regex Detection:** If the command does not have the `#destructive` tag, its trimmed shell segments are
+   matched against the regular expressions configured under `patterns`.
 
-> [!WARNING]
-> Regular expression patterns operate on the command text structure. Be careful when writing regex patterns, as overly broad rules might lead to false positive highlights on harmless commands.
+> ⚠️ **Warning**: Regular expression patterns operate on the command text structure. Be careful when writing regex
+> patterns, as overly broad rules might lead to false positive highlights on harmless commands.
 
-- **`patterns`**: A list of regular expressions (strings) used to match against the trimmed command. For example, `["^rm -rf", "^dd if="]`.
+- **`patterns`**: A list of regular expressions (strings) used to match against the trimmed command. For example,
+  `["^rm -rf", "^dd if="]`.
 
 ```toml
 {{#include ../../../default_config.toml:destructive}}

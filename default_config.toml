@@ -38,7 +38,8 @@ inline = true
 # List of glob patterns for workspace paths whose dynamic completions are automatically trusted.
 # Rules are evaluated in order (last match wins), and a leading `!` negates auto-trust so the
 # path falls back to SQLite trust records or the interactive prompt.
-# Example: ["~/repos/**", "!~/repos/external/**", "~/repos/external/my-org/**"]
+# Remote workspaces can be matched using a URI scheme prefix (such as `ssh://[user@]host[:port]/...`).
+# Example: ["~/repos/**", "!~/repos/external/**", "ssh://alice@prod/opt/**"]
 trusted_paths = []
 # ANCHOR_END: trusted_paths
 
@@ -135,7 +136,7 @@ patterns = []
 # --------------------------------------------------------------
 
 # ANCHOR: hotkeys
-# Configuration for shell integration hotkeys.
+# Configuration for shell integration and remote REPL hotkeys.
 # These hotkeys trigger Intelli-Shell features directly from your shell command line.
 #
 # Unlike TUI keybindings, shell hotkeys must be a single key combination
@@ -307,6 +308,112 @@ text.auto.relaxed = 0.5
 # A boost multiplier to add when the search term matches the start of a command
 text.auto.root = 2.0
 # ANCHOR_END: tuning_commands
+
+# --------------------------------------------------------------
+#   Remote REPL Sessions
+# --------------------------------------------------------------
+
+# ANCHOR: remote_prompt
+# Configuration for interactive remote REPL sessions (e.g. `intelli-shell ssh`).
+[remote.prompt]
+# Template for the left prompt displayed in the interactive REPL.
+# Literal characters like '@', ':', and spacing are rendered in default neutral color.
+left = "{shell} {user}{host}:{cwd}"
+# Optional template for the right prompt (rendered on the right side of the terminal)
+right = ""
+# Indicator for regular editing mode
+indicator = "$ "
+# ANCHOR_END: remote_prompt
+
+# ANCHOR: remote_prompt_elements
+# Default elements and styling for remote REPL prompt components.
+# When `color` is omitted, elements automatically inherit styling from the active `[theme]`.
+
+# Remote shell name (e.g. bash, zsh, fish, pwsh, ash)
+[remote.prompt.elements.shell]
+prefix = "["
+suffix = "]"
+# color = "dim"
+
+# Authenticated remote username
+[remote.prompt.elements.user]
+prefix = ""
+suffix = ""
+# color = "bold green"
+
+# Remote hostname
+[remote.prompt.elements.host]
+prefix = "@"
+suffix = ""
+# color = "bold green"
+
+# Active working directory on the remote machine
+[remote.prompt.elements.cwd]
+prefix = ""
+suffix = ""
+# color = "bold yellow"
+
+# Current timestamp formatted using strftime specifiers
+[remote.prompt.elements.date]
+prefix = "["
+suffix = "]"
+format = "%Y-%m-%d %H:%M:%S"
+# color = "dim"
+
+# Elapsed execution time of the previous command
+[remote.prompt.elements.duration]
+prefix = "("
+suffix = ")"
+# color = "dim"
+
+# Numeric exit status code of the previous command
+[remote.prompt.elements.exit_code]
+prefix = "["
+suffix = "]"
+hide_on_success = true
+# ok_color = "dim"
+# error_color = "dark red"
+# ANCHOR_END: remote_prompt_elements
+
+# You can define your own custom elements to execute commands on the remote host in the background.
+# Specify a universal `command` fallback, or provide shell-specific commands (such as `bash`, `zsh`,
+# `fish`, or `pwsh`) when command syntax varies across remote shells.
+# [remote.prompt.elements.git_branch]
+# command = "git rev-parse --abbrev-ref HEAD"
+# prefix = " ("
+# suffix = ")"
+# color = "yellow"
+#
+# [remote.prompt.elements.git_dirty]
+# command = "test -n \"$(git status --porcelain)\" && echo '*'"
+# pwsh = "if (git status --porcelain) { '*' }"
+# color = "bold red"
+
+# ANCHOR: remote_history
+# Remote command history configuration
+[remote.history]
+# Whether remote command history is persisted in SQLite per target scope.
+# If false, command history is kept in-memory for the current session only.
+enabled = true
+# Maximum number of history entries persisted per target scope.
+max_entries = 1000
+# Interactive Ctrl+R history search mode:
+# - "list": Navigable inline list menu under the prompt
+# - "inline": Single-line inline reverse-search prompt
+search = "list"
+# ANCHOR_END: remote_history
+
+# ANCHOR: remote_hinter
+# Inline autosuggestion configuration for interactive remote REPL sessions.
+# Modes:
+# - "default": Standard history-based inline suggestions (most recent command matching typed prefix)
+# - "cwd": Directory-aware suggestions (prioritizes commands previously executed in the current working directory)
+# - "none": Disables inline autosuggestions
+[remote.hinter]
+mode = "default"
+# Minimum number of characters typed before autosuggestions trigger
+min_chars = 1
+# ANCHOR_END: remote_hinter
 
 # --------------------------------------------------------------
 #   AI Integration

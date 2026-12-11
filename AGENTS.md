@@ -2,7 +2,7 @@
 
 ## 0. Golden Rules (CRITICAL)
 
-These rules are non-negotiable. Violating them breaks the CI pipeline.
+These rules are non-negotiable. Violating them might break the CI pipeline or fail code review.
 
 1. **Format with Nightly:** You MUST use `cargo +nightly fmt`. Never run `cargo fmt` without `+nightly`.
 2. **Strict Linting:** Code must pass `cargo clippy --all-features -- -Dwarnings`. No warnings allowed.
@@ -12,6 +12,7 @@ These rules are non-negotiable. Violating them breaks the CI pipeline.
 6. **Atomic Commits:** When asked to implement a feature, keep changes minimal and focused. Do not refactor unrelated code unless explicitly asked to.
    - **Follow Sibling Style:** When creating new files, follow the same style and conventions as the sibling files in the same directory.
 7. **Semantic Commits & PRs:** You MUST format all Pull Request titles and commit messages following the Conventional Commits specification. Use standard prefixes: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, or `style:`.
+8. **Clean Architecture & Domain Encapsulation:** Maintain clean layer boundaries and encapsulate domains so no subsystem bleeds into its peers or leaks transport, OS, or subprocess quirks. Build on industry-standard engineering foundations.
 
 ## 1. Project Identity
 
@@ -69,7 +70,12 @@ Reusable UI parts (pure rendering logic) reside in `src/widgets/`.
 - **Variants:**
   - `UserFacing(UserFacingError)`: For expected logic errors (e.g., "Item not found"). Displayed cleanly.
   - `Unexpected(color_eyre::Report)`: For system failures. Generates stack traces.
-- **Propagation:** Strictly avoid `.unwrap()` or `.expect()` in non-test code (`unwrap_used` and `expect_used` clippy lints are enforced). Always use `?` propagation with the `AppError` type.
+- **Propagation:** Strictly avoid `.unwrap()` or `.expect()` in non-test code (`unwrap_used` and `expect_used` clippy lints are enforced). Always use `?` propagation with `AppError` across internal implementation layers and subsystems (e.g., service, storage, AI clients, remote session traits, utilities).
+- **Compile-Time Safety:** `AppError` intentionally does not implement `std::error::Error` or `From<AppError> for Report`, ensuring `?` can never accidentally leak `UserFacing` errors into `color_eyre::Report`.
+- **Boundary Matching:** Match `AppError` at the caller site where `color_eyre::Result` is expected:
+  - **Non-Interactive (`Process::execute`):** Format `UserFacing` into `Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))`. Propagate `Unexpected(report)` directly as `Err(report)`.
+  - **Interactive (`Component`):** In TUI, display `UserFacing` via `state.error.set_temp_message(...)` (or `Action::Quit` if fatal). Propagate `Unexpected(report)` as `Err(report)`.
+- **Top-Level Exit (`main.rs`):** Propagated `Report` errors bubble into `errors::init`, which logs via `tracing::error!` and prints the final report.
 
 ## 3. Workflows & Commands
 
@@ -100,10 +106,11 @@ The `src/lib.rs` file defines the authoritative module tree.
 
 ### Domain & Logic
 
-- **`src/model/`**: Core domain entities (Commands, Variables, etc.).
+- **`src/model/`**: Core domain entities (Commands, Variables, Scopes, etc.).
 - **`src/process/`**: Bridge between CLI args and Service logic.
 - **`src/service/`**: Pure business logic (Platform agnostic). **Start here** for logic changes.
 - **`src/storage/`**: Data access layer (SQLite implementation).
+- **`src/remote/`**: Remote REPL session subsystem (transports, protocols, PTY, and REPL loop).
 - **`src/ai/`**: LLM client integration and logic.
 
 ### UI & Utilities
@@ -113,7 +120,20 @@ The `src/lib.rs` file defines the authoritative module tree.
 - **`src/utils/`**: General purpose helpers (Strings, Markdown, etc.).
 - **`docs/`**: mdBook documentation source for the public user-facing book.
 
-## 5. Behavior & Thinking Process
+## 5. Core Engineering Principles
+
+These foundational principles govern how code is structured and refactored across the project:
+
+- **Separation of Concerns (SoC):**
+  Modularize strictly by responsibility: domain models represent data and syntax rules; services orchestrate business logic; adapters interface with the OS, PTY, or network; UI components render views.
+- **Leak-Free Encapsulation:**
+  Confine external systems, OS quirks, and subprocess lifecycles (OpenSSH flags, PTY handles, terminal raw modes) behind testable traits. Peers must never depend on the internal mechanics of a transport or storage engine.
+- **Single Source of Truth (DRY):**
+  Invariants, configuration paths, and argument/command quoting must have exactly one authoritative implementation. Never duplicate logic, validation, or protocol formatting across commands.
+- **Simplicity & Predictability (KISS):**
+  Prefer explicit, readable code over unnecessary indirection. Solve concrete problems directly; avoid speculative flexibility, deep trait hierarchies, or premature complexity.
+
+## 6. Behavior & Thinking Process
 
 1. **Analyze first:** Identify the relevant `cli` struct (data) and `process` implementation (logic). Trace the flow from `process` -> `service` -> `storage` before writing code.
 2. **Check Dependencies:** Check `Cargo.toml`. Prefer existing dependencies (`tokio`, `itertools`, `uuid`) over new ones.

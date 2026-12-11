@@ -19,20 +19,20 @@ the main functions of the TUI, like confirming a selection or deleting a command
 The format and a list of available actions are detailed below. Note that if a default binding for a customizable action
 (like `ctrl-d` for `delete`) conflicts with a standard control, the customizable action always takes precedence.
 
-| Action             | Description                                                           | Default Binding(s)        |
-| ------------------ | --------------------------------------------------------------------- | ------------------------- |
-| `quit`             | Exits the TUI gracefully without making a selection                   | `esc`                     |
-| `update`           | Enters edit mode for the highlighted item (e.g., to edit a command)   | `ctrl-u`, `ctrl-e`, `F2`  |
-| `delete`           | Deletes the currently highlighted item (e.g., a bookmarked command)   | `ctrl-d`                  |
-| `confirm`          | Confirms a selection or moves to the next step (e.g., variable entry) | `tab`, `enter`            |
-| `execute`          | Executes the highlighted command instead of just selecting it         | `ctrl-enter`, `ctrl-r`    |
-| `ai`               | Prompts ai for suggestions                                            | `ctrl-x`, `ctrl-i`        |
-| `search_mode`      | Cycles through the available search modes (auto, fuzzy, regex, etc.)  | `ctrl-s`                  |
-| `search_user_only` | Toggles whether to filter user commands only in the search results    | `ctrl-o`                  |
-| `move_next`        | Moves the selection to the next item in the list                      | `ctrl-j`                  |
-| `move_prev`        | Moves the selection to the previous item in the list                  | `ctrl-k`                  |
-| `variable_next`    | Moves to the next variable when replacing template variables          | `ctrl-tab`                |
-| `variable_prev`    | Moves to the previous variable when replacing template variables      | `shift-tab`               |
+| Action             | Description                                                          | Default Binding(s)       |
+| ------------------ | -------------------------------------------------------------------- | ------------------------ |
+| `quit`             | Exits the TUI gracefully without making a selection                  | `esc`                    |
+| `update`           | Enters edit mode for the highlighted item (e.g., to edit a command)  | `ctrl-u`, `ctrl-e`, `F2` |
+| `delete`           | Deletes the currently highlighted item (e.g., a bookmarked command)  | `ctrl-d`                 |
+| `confirm`          | Confirms a selection or moves to the next step (variable entry)      | `tab`, `enter`           |
+| `execute`          | Executes the highlighted command instead of just selecting it        | `ctrl-enter`, `ctrl-r`   |
+| `ai`               | Prompts ai for suggestions                                           | `ctrl-x`, `ctrl-i`       |
+| `search_mode`      | Cycles through the available search modes (auto, fuzzy, regex, etc.) | `ctrl-s`                 |
+| `search_user_only` | Toggles whether to filter user commands only in the search results   | `ctrl-o`                 |
+| `move_next`        | Moves the selection to the next item in the list                     | `ctrl-j`                 |
+| `move_prev`        | Moves the selection to the previous item in the list                 | `ctrl-k`                 |
+| `variable_next`    | Moves to the next variable when replacing template variables         | `ctrl-tab`               |
+| `variable_prev`    | Moves to the previous variable when replacing template variables     | `shift-tab`              |
 
 ### Default Configuration
 

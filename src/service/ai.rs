@@ -11,16 +11,8 @@ use crate::{
     ai::CommandFix,
     errors::{AppError, Result, UserFacingError},
     model::{CATEGORY_USER, Command, SOURCE_AI, SearchMode},
-    utils::{
-        ShellType, add_tags_to_description, execute_shell_command_capture, extract_root_cmd, generate_working_dir_tree,
-        get_executable_version, get_os_info, get_shell_info,
-    },
+    utils::{add_tags_to_description, extract_root_cmd},
 };
-
-/// Maximum depth level to include in the working directory tree
-const WD_MAX_DEPTH: usize = 5;
-/// Maximum number of entries displayed on the working directory tree
-const WD_ENTRY_LIMIT: usize = 30;
 
 /// Progress events for AI fix command
 #[derive(Debug)]
@@ -55,17 +47,18 @@ impl IntelliShellService {
         }
 
         // Execute the command and capture its output
-        let (status, output, terminated_by_ctrl_c) =
-            execute_shell_command_capture(command, true, cancellation_token.clone()).await?;
+        let capture = self
+            .execute_command_capture(command, cancellation_token.clone())
+            .await?;
 
         // If the command was interrupted by Ctrl+C, skip the fix
-        if terminated_by_ctrl_c {
+        if capture.cancelled {
             tracing::info!("Command execution was interrupted by user (Ctrl+C), skipping fix");
             return Ok(None);
         }
 
         // If the command succeeded, return without fix
-        if status.success() {
+        if capture.is_success() {
             tracing::info!("The command to fix was successfully executed, skipping fix");
             return Ok(None);
         }
@@ -74,10 +67,12 @@ impl IntelliShellService {
 
         // Prepare prompts and call the AI provider
         let root_cmd = extract_root_cmd(command);
-        let sys_prompt = replace_prompt_placeholders(&self.ai.prompts.fix, root_cmd.as_deref(), history);
+        let sys_prompt = self
+            .replace_prompt_placeholders(&self.ai.prompts.fix, root_cmd.as_deref(), history)
+            .await;
         let user_prompt = format!(
-            "I've run a command but it failed, help me fix it.\n\ncommand: \
-             {command}\n{status}\noutput:\n```\n{output}\n```"
+            "I've run a command but it failed, help me fix it.\n\ncommand: {command}\n{}\noutput:\n```\n{}\n```",
+            capture.status_str, capture.output
         );
 
         tracing::trace!("System Prompt:\n{sys_prompt}");
@@ -102,7 +97,9 @@ impl IntelliShellService {
         }
 
         // Prepare prompts and call the AI provider
-        let sys_prompt = replace_prompt_placeholders(&self.ai.prompts.suggest, None, None);
+        let sys_prompt = self
+            .replace_prompt_placeholders(&self.ai.prompts.suggest, None, None)
+            .await;
 
         tracing::trace!("System Prompt:\n{sys_prompt}");
 
@@ -138,7 +135,9 @@ impl IntelliShellService {
 
         // Prepare prompts and call the AI provider
         let intro = "Output a single suggestion, with just one command template.";
-        let sys_prompt = replace_prompt_placeholders(&self.ai.prompts.suggest, None, None);
+        let sys_prompt = self
+            .replace_prompt_placeholders(&self.ai.prompts.suggest, None, None)
+            .await;
         let user_prompt = match (cmd, description) {
             (Some(cmd), Some(desc)) => format!("{intro}\nGoal: {desc}\nYou can use this as the base: {cmd}"),
             (Some(prompt), None) | (None, Some(prompt)) => format!("{intro}\nGoal: {prompt}"),
@@ -185,7 +184,9 @@ impl IntelliShellService {
             Vec::new()
         } else {
             // Prepare prompts and call the AI provider
-            let sys_prompt = replace_prompt_placeholders(&self.ai.prompts.import, None, None);
+            let sys_prompt = self
+                .replace_prompt_placeholders(&self.ai.prompts.import, None, None)
+                .await;
 
             tracing::trace!("System Prompt:\n{sys_prompt}");
 
@@ -256,7 +257,9 @@ impl IntelliShellService {
         let commands_str = commands.into_iter().map(|c| c.cmd).join("\n");
 
         // Prepare prompts and call the AI provider
-        let sys_prompt = replace_prompt_placeholders(&self.ai.prompts.completion, None, None);
+        let sys_prompt = self
+            .replace_prompt_placeholders(&self.ai.prompts.completion, None, None)
+            .await;
         let mut user_prompt = String::new();
         user_prompt.push_str(&format!(
             "Write a shell command that generates completion suggestions for the `{variable}` variable.\n"
@@ -288,56 +291,96 @@ impl IntelliShellService {
 
         Ok(res.command)
     }
+
+    /// Replace placeholders present on the prompt for its value, respecting active remote context
+    async fn replace_prompt_placeholders(&self, prompt: &str, root_cmd: Option<&str>, history: Option<&str>) -> String {
+        // Regex to find placeholders like ##VAR_NAME##
+        static PROMPT_PLACEHOLDER_RE: Lazy<Regex> = lazy_regex!(r"##([A-Z_]+)##");
+
+        let working_dir = if prompt.contains("##WORKING_DIR##") {
+            Some(self.working_dir_summary().await)
+        } else {
+            None
+        };
+
+        PROMPT_PLACEHOLDER_RE
+            .replace_all(prompt, |caps: &Captures| match &caps[1] {
+                "OS_SHELL_INFO" => self.shell_environment_summary(root_cmd),
+                "WORKING_DIR" => working_dir.clone().unwrap_or_default(),
+                "SHELL_HISTORY" => history
+                    .map(|h| format!("### User Shell History (oldest to newest):\n{h}\n"))
+                    .unwrap_or_default(),
+                _ => {
+                    tracing::warn!("Prompt placeholder '{}' not recognized", &caps[0]);
+                    String::default()
+                }
+            })
+            .to_string()
+    }
+
+    /// Returns the OS and shell context summary formatted for AI prompts.
+    fn shell_environment_summary(&self, root_cmd: Option<&str>) -> String {
+        self.target.shell_environment_summary(root_cmd)
+    }
+
+    /// Returns the working directory context (directory tree locally, cwd info remotely) for AI prompts.
+    async fn working_dir_summary(&self) -> String {
+        self.target.working_dir_summary().await
+    }
 }
 
-/// Replace placeholders present on the prompt for its value
-fn replace_prompt_placeholders(prompt: &str, root_cmd: Option<&str>, history: Option<&str>) -> String {
-    // Regex to find placeholders like ##VAR_NAME##
-    static PROMPT_PLACEHOLDER_RE: Lazy<Regex> = lazy_regex!(r"##([A-Z_]+)##");
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
 
-    PROMPT_PLACEHOLDER_RE
-        .replace_all(prompt, |caps: &Captures| match &caps[1] {
-            "OS_SHELL_INFO" => {
-                let shell_info = get_shell_info();
-                let os_info = get_os_info();
-                let shell_name = match &shell_info.kind {
-                    ShellType::Cmd => "CMD",
-                    ShellType::WindowsPowerShell => "PowerShell",
-                    ShellType::PowerShellCore => "PowerShell",
-                    ShellType::Bash => "bash",
-                    ShellType::Sh => "sh",
-                    ShellType::Fish => "fish",
-                    ShellType::Zsh => "zsh",
-                    ShellType::Nushell => "NuShell",
-                    ShellType::Other(name) => name,
-                };
-                format!(
-                    "### Context:\n- OS: {os_info}\n- Shell: {}{}\n",
-                    shell_info
-                        .version
-                        .as_ref()
-                        .map(|version| {
-                            if version.to_lowercase().contains(&shell_name.to_lowercase()) {
-                                version.clone()
-                            } else {
-                                format!("{}, {}", shell_name, version)
-                            }
-                        })
-                        .unwrap_or_else(|| shell_name.to_string()),
-                    root_cmd
-                        .and_then(get_executable_version)
-                        .map(|v| format!("\n- {v}"))
-                        .unwrap_or_default(),
-                )
-            }
-            "WORKING_DIR" => generate_working_dir_tree(WD_MAX_DEPTH, WD_ENTRY_LIMIT).unwrap_or_default(),
-            "SHELL_HISTORY" => history
-                .map(|h| format!("### User Shell History (oldest to newest):\n{h}\n"))
-                .unwrap_or_default(),
-            _ => {
-                tracing::warn!("Prompt placeholder '{}' not recognized", &caps[0]);
-                String::default()
-            }
-        })
-        .to_string()
+    use super::*;
+    use crate::{
+        config::{AiConfig, SearchTuning},
+        remote::{RemoteContext, RemoteShell},
+        storage::SqliteStorage,
+    };
+
+    #[tokio::test]
+    async fn test_replace_prompt_placeholders_remote_context() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        let service = IntelliShellService::new(
+            storage,
+            SearchTuning::default(),
+            AiConfig {
+                enabled: false,
+                models: Default::default(),
+                catalog: Default::default(),
+                prompts: Default::default(),
+            },
+            PathBuf::from("/tmp"),
+            false,
+        );
+
+        let mut ctx = RemoteContext::mock("user@remote-host:22");
+        ctx.set_cwd("/remote/workdir".to_string());
+        ctx.set_remote_shell(Some(RemoteShell::Fish));
+
+        let remote_service = service.clone().with_remote_context(Some(ctx));
+
+        let prompt = "OS: ##OS_SHELL_INFO##DIR: ##WORKING_DIR##HIST: ##SHELL_HISTORY##";
+        let rendered = remote_service
+            .replace_prompt_placeholders(prompt, None, Some("ls\npwd"))
+            .await;
+
+        assert!(rendered.contains("Shell: fish"));
+        assert!(rendered.contains("Current working directory: /remote/workdir"));
+        assert!(rendered.contains("ls\npwd"));
+
+        // Direct helper tests
+        assert!(remote_service.shell_environment_summary(None).contains("Shell: fish"));
+        assert_eq!(
+            remote_service.working_dir_summary().await,
+            "Current working directory: /remote/workdir\n"
+        );
+
+        // Local helper tests
+        let local_env = service.shell_environment_summary(None);
+        assert!(local_env.contains("OS:"));
+        assert!(local_env.contains("Shell:"));
+    }
 }

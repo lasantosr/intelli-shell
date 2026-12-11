@@ -14,6 +14,7 @@
 - [Using Variables and Completions](./guide/variables_and_completions.md)
 - [Workspace Library](./guide/workspace_library.md)
 - [Syncing and Sharing](./guide/syncing_and_sharing.md)
+- [Remote Sessions](./guide/remote_sessions.md)
 
 # For Teams
 
@@ -27,6 +28,7 @@
   - [Key Bindings](./configuration/keybindings.md)
   - [Theming](./configuration/theming.md)
   - [Search Tuning](./configuration/search_tuning.md)
+  - [Remote](./configuration/remote.md)
   - [AI Integration](./configuration/ai.md)
 
 - [Command Line Tool](./reference/index.md)
@@ -52,6 +54,7 @@
     - [list](./reference/trust_list.md)
   - [update](./reference/update.md)
   - [changelog](./reference/changelog.md)
+  - [ssh](./reference/ssh.md)
 
 ---
 

@@ -13,10 +13,14 @@ in
   channel = "stable-25.05";
   # Use https://search.nixos.org/packages to find packages
   packages = [
+    pkgs.openssh
     pkgs.rustup
     pkgs.bash
     pkgs.zsh
+    pkgs.dash
+    pkgs.busybox
     pkgs.fish
+    pkgs.powershell
     pkgs.nushell
     pkgs.vhs
     pkgs.chromium
@@ -31,6 +35,7 @@ in
   # Sets environment variables in the workspace (including secrets)
   env = pkgs.lib.recursiveUpdate
     {
+      INTELLI_REQUIRE_ALL_SHELLS = "1";
       OPENSSL_NO_VENDOR = "1";
       OPENSSL_LIB_DIR = "${pkgs.openssl.out}/lib";
       OPENSSL_INCLUDE_DIR = "${pkgs.openssl.dev}/include";
@@ -101,6 +106,11 @@ in
         default.openFiles = [ "README.md" "src/lib.rs" ];
       };
       # To run something each time the workspace is (re)started, use the `onStart` hook
+      onStart = {
+        start-ssh = ''
+          sudo service ssh start || sudo /usr/sbin/sshd
+        '';
+      };
     };
   };
 }

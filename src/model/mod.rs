@@ -7,4 +7,5 @@ crate::using! {
     pub import_export,
     pub tldr,
     pub trust,
+    pub scope,
 }

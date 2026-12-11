@@ -1037,7 +1037,9 @@ impl VariableReplacementComponent {
             let variable_value = {
                 let state = self.state.lock();
                 let (flat_variable_name, _) = &state.current_variable_ctx;
-                state.template.new_variable_value_for(flat_variable_name, &value)
+                state
+                    .template
+                    .new_variable_value_for(flat_variable_name, &value, self.service.target_scope())
             };
             match self.service.insert_variable_value(variable_value).await {
                 Ok(v) => {
@@ -1117,7 +1119,9 @@ impl VariableReplacementComponent {
             let variable_value = {
                 let state = self.state.lock();
                 let (flat_variable_name, _) = &state.current_variable_ctx;
-                state.template.new_variable_value_for(flat_variable_name, &value)
+                state
+                    .template
+                    .new_variable_value_for(flat_variable_name, &value, self.service.target_scope())
             };
             match self.service.insert_variable_value(variable_value).await {
                 Ok(v) => {

@@ -80,8 +80,8 @@ intelli-shell export my_commands.bak
 intelli-shell import my_commands.bak
 ```
 
-> 💡 **Tip**: If you want to save absolutely everything—from commands and completions to variables and usage
-> statistics—you can manually back up the SQLite database file (`storage.db3`). For details on where this file is
+> 💡 **Tip**: If you want to save absolutely everything (from commands and completions to variables and usage
+> statistics), you can manually back up the SQLite database file (`storage.db3`). For details on where this file is
 > located on your system, see the [**Data Directory**](../configuration/general.md#data-directory) configuration.
 
 ## Syncing with a GitHub Gist
@@ -100,8 +100,8 @@ intelli-shell export --gist 137846d029efcc59468ff2c9d2098b4f/command.sh
 intelli-shell import https://gist.github.com/lasantosr/137846d029efcc59468ff2c9d2098b4f
 ```
 
-> **Gist Authentication**: To export to a Gist, you need a GitHub Personal Access Token with `gist` scope. You can set
-> this using the `GIST_TOKEN` environment variable or in your `config.toml` file. For more details, see the
+> 💡 **Gist Authentication**: To export to a Gist, you need a GitHub Personal Access Token with `gist` scope. You can
+> set this using the `GIST_TOKEN` environment variable or in your `config.toml` file. For more details, see the
 > [**Configuration**](../configuration/general.md#gist-integration) chapter.
 
 ### Supported Gist Locations
@@ -140,8 +140,8 @@ If you prefer to host your own storage, you can configure IntelliShell to sync w
 This is ideal for teams who want to maintain a private, centralized library on their own infrastructure.
 
 When exporting, IntelliShell sends a `PUT` request with a JSON payload of your commands and completions. When importing,
-it can handle either the standard plain text format (`Content-Type: text/plain`) or a JSON array (`Content-Type: application/json`).
-You can also specify custom headers for authentication.
+it can handle either the standard plain text format (`Content-Type: text/plain`) or a JSON array
+(`Content-Type: application/json`). You can also specify custom headers for authentication.
 
 ```sh
 # Export to a private, authenticated endpoint
@@ -187,7 +187,8 @@ exporting.
 intelli-shell export --filter "^docker" docker_commands.sh
 ```
 
-> ⚠️ **Note**: When exporting filtered commands, only those completions that apply to those filtered commands are exported.
+> ⚠️ **Note**: When exporting filtered commands, only those completions that apply to those filtered commands are
+> exported.
 
 ### Tagging on Import
 
@@ -206,3 +207,8 @@ commands and completions that would be imported to the terminal without actually
 ```sh
 intelli-shell import --dry-run https://example.com/some-commands.sh
 ```
+
+---
+
+Now that you know how to back up and sync your library, learn how to access your commands on remote environments
+without installing anything on the remote target in [**Remote Sessions**](./remote_sessions.md).

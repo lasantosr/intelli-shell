@@ -1,10 +1,7 @@
-use color_eyre::Result;
 use tokio_util::sync::CancellationToken;
 
 use super::{Process, ProcessOutput};
-use crate::{
-    cli::TrustAllowProcess, config::Config, errors::AppError, format_error, format_msg, service::IntelliShellService,
-};
+use crate::{cli::TrustAllowProcess, config::Config, errors::Result, format_msg, service::IntelliShellService};
 
 impl Process for TrustAllowProcess {
     async fn execute(
@@ -14,30 +11,20 @@ impl Process for TrustAllowProcess {
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
         if self.file {
-            match service.trust_allow_file(self.path).await {
-                Ok((path, count)) => Ok(ProcessOutput::success().stderr(format_msg!(
-                    config.theme,
-                    "Trusted {} completion(s) for content of {}",
-                    count,
-                    config.theme.secondary.apply(&path)
-                ))),
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
-            }
+            let (path, count) = service.trust_allow_file(self.path).await?;
+            Ok(ProcessOutput::success().stderr(format_msg!(
+                config.theme,
+                "Trusted {} completion(s) for content of {}",
+                count,
+                config.theme.secondary.apply(&path)
+            )))
         } else {
-            match service.trust_allow_folder(self.path).await {
-                Ok(path) => Ok(ProcessOutput::success().stderr(format_msg!(
-                    config.theme,
-                    "Trusted workspace folder {}",
-                    config.theme.secondary.apply(&path)
-                ))),
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
-            }
+            let path = service.trust_allow_folder(self.path).await?;
+            Ok(ProcessOutput::success().stderr(format_msg!(
+                config.theme,
+                "Trusted workspace folder {}",
+                config.theme.secondary.apply(&path)
+            )))
         }
     }
 }

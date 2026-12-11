@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     cli::UpdateProcess,
     config::{Config, Theme},
-    errors::AppError,
+    errors::Result,
     format_error,
     model::IntelliShellRelease,
     process::{Process, ProcessOutput},
@@ -21,19 +21,13 @@ impl Process for UpdateProcess {
         config: Config,
         service: IntelliShellService,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<ProcessOutput> {
+    ) -> Result<ProcessOutput> {
         let current_version_str = env!("CARGO_PKG_VERSION");
         let current_version_tag = format!("v{current_version_str}");
         let current_version = crate::service::CURRENT_VERSION.clone();
 
         // Force fetch to ensure we have latest data
-        let mut releases = match service.get_or_fetch_releases(true, cancellation_token).await {
-            Ok(r) => r,
-            Err(AppError::UserFacing(err)) => {
-                return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")));
-            }
-            Err(AppError::Unexpected(report)) => return Err(report),
-        };
+        let mut releases = service.get_or_fetch_releases(true, cancellation_token).await?;
 
         let latest_release = releases.first().map(|r| r.version.clone());
 
@@ -174,7 +168,7 @@ impl Process for UpdateProcess {
                         ));
                         Ok(ProcessOutput::success().stdout(msg))
                     }
-                    Ok(status) => Err(eyre!("Unexpected version status from self_update: {status:?}")),
+                    Ok(status) => Err(eyre!("Unexpected version status from self_update: {status:?}").into()),
                     Err(err) => Ok(ProcessOutput::fail().stderr(format!(
                         "❌ Update failed:\n{err}\n\nPlease check your network connection or file permissions.",
                     ))),

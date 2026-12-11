@@ -2,9 +2,9 @@
 
 # AI Integration
 
-IntelliShell integrates with various AI providers to provide powerful features like generating commands from natural language,
-automatically fixing errors in failed commands, and importing new commands from text sources. This chapter guides you
-through configuring these features.
+IntelliShell integrates with various AI providers to provide powerful features like generating commands from natural
+language, automatically fixing errors in failed commands, and importing new commands from text sources. This chapter
+guides you through configuring these features.
 
 ## Enabling AI Features
 
@@ -26,7 +26,8 @@ AI integration is disabled by default. To turn on all AI-powered functionality, 
 The `[ai]` section in your configuration is organized into three main parts, which work together to connect IntelliShell
 to your preferred AI provider:
 
-1. **Task Assignment:** This is where you assign a specific AI model to a task , such as suggesting commands or fixing errors.
+1. **Task Assignment:** This is where you assign a specific AI model to a task, such as suggesting commands or fixing
+   errors.
 2. **Model Catalog:** This is a library of all the AI models you want to make available. Each model is given a unique
    alias (e.g., "gemini", "gpt4-fast") that you can then use in the Task Assignment section.
 3. **Custom Prompts:** For advanced control, this section allows you to customize the instructions that IntelliShell
@@ -36,7 +37,8 @@ Let's look at each part in detail.
 
 ### 1. Task Assignment
 
-In the `[ai.models]` section, you tell IntelliShell which model from your catalog to use for each specific AI-powered task.
+In the `[ai.models]` section, you tell IntelliShell which model from your catalog to use for each specific AI-powered
+task.
 
 ```toml
 {{#include ../../../default_config.toml:ai_models}}
@@ -145,7 +147,8 @@ Below are several examples for configuring different models within your `[ai.cat
 
   - **Azure OpenAI Service**
 
-    To connect to a model you've deployed on [Azure](https://azure.microsoft.com/es-es/products/ai-services/openai-service):
+    To connect to a model you've deployed on
+    [Azure](https://azure.microsoft.com/es-es/products/ai-services/openai-service):
 
     ```toml
     [ai.catalog.azure-gpt4]
@@ -158,7 +161,8 @@ Below are several examples for configuring different models within your `[ai.cat
 ### 3. Customizing Prompts
 
 For advanced users, IntelliShell allows you to completely customize the system prompts sent to the AI for the `suggest`,
-`fix`, `import` and `completion` tasks. This gives you fine-grained control over the AI's behavior, tone, and output format.
+`fix`, `import` and `completion` tasks. This gives you fine-grained control over the AI's behavior, tone, and output
+format.
 
 The prompts are defined in the `[ai.prompts]` section.
 
@@ -172,5 +176,6 @@ information before sending the request to the AI:
 - **`##SHELL_HISTORY##`**: Replaced with the last few commands from the shell's history, this is only available for the
   `fix` prompt
 
-You can view the well-tuned default prompts in the [`default_config.toml`](https://github.com/lasantosr/intelli-shell/blob/v3.5.0/default_config.toml#L362)
-file to use as a starting point for your own customizations.
+You can view the well-tuned default prompts in the
+[`default_config.toml`](https://github.com/lasantosr/intelli-shell/blob/v3.5.0/default_config.toml#L469) file to use as
+a starting point for your own customizations.

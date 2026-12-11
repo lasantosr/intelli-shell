@@ -27,7 +27,6 @@ use crate::{
     model::{SOURCE_WORKSPACE, VariableCompletion},
     process::ProcessOutput,
     service::IntelliShellService,
-    utils::resolve_completion,
     widgets::{CustomList, ErrorPopup, NewVersionBanner},
 };
 
@@ -424,7 +423,7 @@ impl CompletionListComponent {
         };
 
         // Refresh suggestions preview
-        self.state.write().preview = match resolve_completion(&completion, None).await {
+        self.state.write().preview = match self.service.resolve_completion(&completion, None).await {
             Ok(suggestions) if suggestions.is_empty() => {
                 let msg = "... empty output ...";
                 Some(Ok(msg.to_string()))

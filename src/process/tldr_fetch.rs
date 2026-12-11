@@ -1,10 +1,5 @@
-use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader},
-    time::Duration,
-};
+use std::{collections::HashMap, time::Duration};
 
-use color_eyre::{Result, eyre::Context};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -13,8 +8,7 @@ use super::{Process, ProcessOutput};
 use crate::{
     cli::TldrFetchProcess,
     config::Config,
-    errors::AppError,
-    format_error,
+    errors::{AppError, Result},
     service::{IntelliShellService, RepoStatus, TldrFetchProgress},
     widgets::SPINNER_CHARS,
 };
@@ -25,15 +19,19 @@ impl Process for TldrFetchProcess {
         config: Config,
         service: IntelliShellService,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<ProcessOutput> {
+    ) -> Result<ProcessOutput> {
         let mut commands = self.commands;
         if let Some(filter_commands) = self.filter_commands {
-            let content = filter_commands
-                .into_reader()
-                .wrap_err("Couldn't read filter commands file")?;
-            let reader = BufReader::new(content);
-            for line in reader.lines() {
-                let line = line.wrap_err("Failed to read line from filter commands")?;
+            let content = match filter_commands.contents(!service.is_remote()).await {
+                Ok(content) => content,
+                Err(AppError::Unexpected(report)) => {
+                    return Err(AppError::Unexpected(
+                        report.wrap_err("Couldn't read filter commands file"),
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
+            for line in content.lines() {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() && !trimmed.starts_with("#") && !trimmed.starts_with("//") {
                     commands.push(trimmed.to_string());
@@ -117,18 +115,15 @@ impl Process for TldrFetchProcess {
         pb3.set_style(style_done()?);
         pb3.finish_with_message("Done processing files");
 
-        match service_handle.await? {
-            Ok(stats) => Ok(stats.into_output(&config.theme)),
-            Err(AppError::UserFacing(err)) => Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}"))),
-            Err(AppError::Unexpected(report)) => Err(report),
-        }
+        let stats = service_handle.await.map_err(color_eyre::Report::new)??;
+        Ok(stats.into_output(&config.theme))
     }
 }
 
-fn style_active() -> Result<ProgressStyle> {
+fn style_active() -> color_eyre::Result<ProgressStyle> {
     Ok(ProgressStyle::with_template("{prefix:.blue.bold} {spinner} {wide_msg}")?.tick_strings(&SPINNER_CHARS))
 }
 
-fn style_done() -> Result<ProgressStyle> {
+fn style_done() -> color_eyre::Result<ProgressStyle> {
     Ok(ProgressStyle::with_template("{prefix:.green.bold} {wide_msg}")?)
 }

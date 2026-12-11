@@ -21,8 +21,9 @@ required-features = []
 default = ["extra-features", "self-update", "vendored"]
 
 # Additional features that require extra dependencies
-extra-features = ["tldr"]
+extra-features = ["tldr", "remote"]
 tldr = ["dep:git2"]
+remote = ["dep:portable-pty", "dep:reedline"]
 
 # Self-update doesn't work with package managers, they can disable it
 self-update = ["dep:self_update"]
@@ -36,9 +37,9 @@ vendored-libgit2 = ["git2?/vendored-libgit2"]
 [dependencies]
 async-stream          = "0.3"
 async-trait           = "0.1"
+base64                = "0.23"
 chrono                = { version = "0.4", features = ["serde"] }
 clap                  = { version = "4", features = ["derive"] }
-clap-stdin            = { version = "0.8", features = ["tokio"] }
 clap_complete         = "4"
 clap_complete_nushell = "4"
 color-eyre            = "0.6"
@@ -56,29 +57,28 @@ indicatif             = "0.18"
 itertools             = "0.15"
 lazy-regex            = "3"
 os_info               = "3"
-parking_lot           = "0.12"
+parking_lot           = "0.13"
 percent-encoding      = "2"
+portable-pty          = { version = "0.9", optional = true }
 prettytable-rs        = "0.10"
 pulldown-cmark        = "0.13"
 ratatui               = "0.30"
 ratatui-textarea      = "0.9"
-rayon                 = "1"
+reedline              = { version = "0.53", optional = true }
 regex                 = { version = "1" }
 reqwest               = { version = "0.13", features = ["stream", "json", "query"] }
-rusqlite              = { version = "0.40", features = ["functions", "chrono", "uuid", "serde_json"] }
+rusqlite              = { version = "0.43", features = ["functions", "chrono", "uuid", "serde_json"] }
 rusqlite_migration    = "2"
 schemars              = "1"
 sea-query             = { version = "1", features = ["derive", "thread-safe", "backend-sqlite"] }
 semver                = "1"
 serde                 = { version = "1", features = ["derive", "rc"] }
 serde_json            = "1"
-sha2                  = "0.10"
+sha2                  = "0.11"
 shell-words           = "1"
-signal-hook           = "0.4"
 strip-ansi-escapes    = "0.2"
 strum                 = { version = "0.28", features = ["derive"] }
-sysinfo               = "0.39"
-tokio                 = { version = "1", features = ["sync", "macros", "rt-multi-thread", "time", "process", "signal"] }
+sysinfo               = "0.40"
 tokio-stream          = "0.1"
 tokio-util            = "0.7"
 toml                  = "1"
@@ -89,9 +89,9 @@ trait-variant         = "0.1"
 tui-widget-list       = "0.15"
 unicode-width         = "0.2"
 unidecode             = "0.3"
-uuid                  = { version = "1", features = ["serde", "v7"] }
+uuid                  = { version = "1", features = ["serde", "v4", "v7"] }
 wait-timeout          = "0.2"
-walkdir               = "2"
+walkdir               = "3"
 
 [dependencies.git2]
 default-features = false
@@ -113,9 +113,56 @@ features = [
 optional = true
 version = "1"
 
+[dependencies.tokio]
+features = ["sync", "macros", "rt-multi-thread", "time", "process", "signal", "io-std", "net"]
+version  = "1"
+
 [dev-dependencies]
+libc              = "0.2"
 pretty_assertions = "1"
+tempfile          = "3"
+whoami            = "2"
 
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+[[test]]
+name = "remote_ash"
+path = "tests/remote_ash.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "remote_bash"
+path = "tests/remote_bash.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "remote_dash"
+path = "tests/remote_dash.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "remote_fish"
+path = "tests/remote_fish.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "remote_pwsh"
+path = "tests/remote_pwsh.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "remote_zsh"
+path = "tests/remote_zsh.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "ssh_integration"
+path = "tests/ssh_integration.rs"
+required-features = ["remote"]
+
+[[test]]
+name = "ssh_passphrase"
+path = "tests/ssh_passphrase.rs"
+required-features = ["remote"]

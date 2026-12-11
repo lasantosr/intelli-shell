@@ -16,7 +16,8 @@ intelli-shell completion delete [OPTIONS] <VARIABLE>
 
 - `-c, --command <COMMAND>`
 
-  The root command of the completion to delete. If not provided, it will delete the global completion for the specified variable.
+  The root command of the completion to delete. If not provided, it will delete the global completion for the specified
+  variable.
 
 ## Examples
 

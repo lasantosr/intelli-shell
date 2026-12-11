@@ -41,15 +41,15 @@ completions remain **globally scoped** (they can resolve variables for personal,
 
 Workspace libraries are ideal for commands that are tied to a specific project. Here are the key benefits:
 
-- **Workspace-Aware**: Commands and completions are only available when you are working inside that workspace's directory
-  tree.
+- **Workspace-Aware**: Commands and completions are only available when you are working inside that workspace's
+  directory tree.
 - **Session-Only**: Workspace items are not saved to your permanent database, keeping your personal library clean.
 - **Top Priority**: Workspace-specific commands always appear at the top of your search results.
-- **Version Controllable**: You can commit `.intellishell` to your Git repository to share common workspace commands with
-    your entire team.
+- **Version Controllable**: You can commit `.intellishell` to your Git repository to share common workspace commands
+    with your entire team.
 - **Team Onboarding**: New team members can instantly access common build, test, and deployment commands.
-- **Discoverability**: Make project-specific scripts and tools easily discoverable—just hit <kbd>Ctrl</kbd>+<kbd>Space</kbd>
-    to see what's available.
+- **Discoverability**: Make project-specific scripts and tools easily discoverable—just hit
+    <kbd>Ctrl</kbd>+<kbd>Space</kbd> to see what's available.
 
 For your own personal commands that you use everywhere, it is still best to **import them into your permanent library**.
 This allows you to benefit from features like variable suggestion history and usage-based ranking, which do not apply to
@@ -57,8 +57,8 @@ temporary workspace commands.
 
 ## File Format
 
-The `.intellishell` file uses the same simple text format as the `import` and `export` commands. Any commented line (`#`)
-before a command is treated as its description. You can check IntelliShell's
+The `.intellishell` file uses the same simple text format as the `import` and `export` commands. Any commented line
+(`#`) before a command is treated as its description. You can check IntelliShell's
 [own file](https://github.com/lasantosr/intelli-shell/blob/main/.intellishell) for a real-world example.
 
 Here is a sample `.intellishell` file for a Terraform project:
@@ -83,8 +83,8 @@ $ (terraform) env: find envs -type f -name "*.tfvars" -printf "%P\n" | sort | se
 $ (terraform) resource: terraform state list
 ```
 
-> 💡 **Tip**: For more details on the file format and its syntax, see the [**File Format**](./syncing_and_sharing.md#file-format)
-> section of the _Syncing and Sharing_ chapter.
+> 💡 **Tip**: For more details on the file format and its syntax, see the
+> [**File Format**](./syncing_and_sharing.md#file-format) section of the _Syncing and Sharing_ chapter.
 
 ## Completion Scoping & Trust Security
 
@@ -94,16 +94,16 @@ untrusted repositories, IntelliShell enforces two layers of defense:
 1. **Per-Workspace Completion Isolation:** Completions defined in a repository or directory `.intellishell` file (or
    `.intellishell/` directory) apply **only** to commands originating from that same `.intellishell` file or directory.
    They never apply to your personal library, `tldr` commands, or other workspaces.
-2. **Explicit Workspace Trust:** Static commands always load without prompts. However, if a local `.intellishell`
-   defines one or more dynamic completions and has not been trusted yet:
-   - **Interactive commands** (`search -i`, `replace -i`, `completion list -i`) display a trust review prompt showing
-      all completions (and any changes since a previous approval) before opening the main UI. You can choose to **trust
-      once**, **trust this file content only**, **always trust this folder** (non-recursive), **deny this folder**, or
-      **skip** (`Esc`).
+2. **Explicit Workspace Trust:** Static commands always load without prompts. However, if a local or remote
+   `.intellishell` defines one or more dynamic completions and has not been trusted yet:
+   - **Interactive commands** (`search -i`, `replace -i`, `completion list -i`, as well as hotkeys and interactive
+     subcommands inside remote sessions) display a trust review prompt showing all completions (and any changes
+     since a previous approval) before opening the main UI. You can choose to **trust once**, **trust this file content
+     only**, **always trust this folder** (non-recursive), **deny this folder**, or **skip** (`Esc`).
    - **Non-interactive commands** fail closed and skip untrusted workspace completions.
 
-You can also pre-approve directories in [`config.toml`](../configuration/general.md#workspace-trust), or manage stored
-trust decisions via the [`intelli-shell trust`](../reference/trust.md) CLI subcommands.
+You can also pre-approve local or remote directories in [`config.toml`](../configuration/general.md#workspace-trust),
+or manage stored trust decisions via the [`intelli-shell trust`](../reference/trust.md) CLI subcommands.
 
 ---
 

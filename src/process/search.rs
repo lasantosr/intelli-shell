@@ -10,7 +10,7 @@ use crate::{
     cli::SearchCommandsProcess,
     component::{Component, search::SearchCommandsComponent, trust::TrustPromptComponent},
     config::Config,
-    errors::{AppError, UserFacingError},
+    errors::{Result, UserFacingError},
     format_error,
     service::IntelliShellService,
     widgets::spinner_progress_style,
@@ -23,7 +23,7 @@ impl Process for SearchCommandsProcess {
         config: Config,
         service: IntelliShellService,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<ProcessOutput> {
+    ) -> Result<ProcessOutput> {
         // Different behaviors based on ai flag
         if self.ai {
             // Validate we've a query
@@ -49,35 +49,19 @@ impl Process for SearchCommandsProcess {
             pb.finish_and_clear();
 
             // Handle the result
-            match res {
-                Ok(commands) => Ok(ProcessOutput::success().stdout(commands.into_iter().map(|c| c.cmd).join("\n"))),
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
-            }
+            let commands = res?;
+            Ok(ProcessOutput::success().stdout(commands.into_iter().map(|c| c.cmd).join("\n")))
         } else {
-            service
-                .load_workspace_items(&config.trusted_paths, false)
-                .await
-                .map_err(AppError::into_report)?;
+            service.load_workspace_items(&config.trusted_paths, false).await?;
 
             // Merge config with args
             let (config, query) = merge_config(self, config);
 
             // Search for commands and handle result
-            match service
+            let (commands, _) = service
                 .search_commands(config.search.mode, config.search.user_only, &query)
-                .await
-            {
-                Ok((commands, _)) => {
-                    Ok(ProcessOutput::success().stdout(commands.into_iter().map(|c| c.cmd).join("\n")))
-                }
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
-            }
+                .await?;
+            Ok(ProcessOutput::success().stdout(commands.into_iter().map(|c| c.cmd).join("\n")))
         }
     }
 }
@@ -90,11 +74,8 @@ impl InteractiveProcess for SearchCommandsProcess {
         service: IntelliShellService,
         inline: bool,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<Box<dyn Component>> {
-        let pending_trust = service
-            .load_workspace_items(&config.trusted_paths, true)
-            .await
-            .map_err(AppError::into_report)?;
+    ) -> Result<Box<dyn Component>> {
+        let pending_trust = service.load_workspace_items(&config.trusted_paths, true).await?;
         let theme = config.theme.clone();
         let ai = self.ai;
         let (config, query) = merge_config(self, config);

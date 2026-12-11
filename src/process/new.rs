@@ -12,7 +12,7 @@ use crate::{
         edit::{EditCommandComponent, EditCommandComponentMode},
     },
     config::Config,
-    errors::{AppError, UserFacingError},
+    errors::{Result, UserFacingError},
     format_error, format_msg,
     model::{CATEGORY_USER, Command, SOURCE_USER},
     service::IntelliShellService,
@@ -26,7 +26,7 @@ impl Process for BookmarkCommandProcess {
         config: Config,
         service: IntelliShellService,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<ProcessOutput> {
+    ) -> Result<ProcessOutput> {
         let BookmarkCommandProcess {
             mut command,
             alias,
@@ -60,20 +60,16 @@ impl Process for BookmarkCommandProcess {
             pb.finish_and_clear();
 
             // Handle the result
-            match res {
-                Ok(Some(suggestion)) => {
+            match res? {
+                Some(suggestion) => {
                     command = Some(suggestion.cmd);
                     description = suggestion.description;
                 }
-                Ok(None) => {
+                None => {
                     return Ok(
                         ProcessOutput::fail().stderr(format_error!(config.theme, "AI didn't generate any command"))
                     );
                 }
-                Err(AppError::UserFacing(err)) => {
-                    return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")));
-                }
-                Err(AppError::Unexpected(report)) => return Err(report),
             }
         }
 
@@ -81,17 +77,14 @@ impl Process for BookmarkCommandProcess {
             .with_alias(alias)
             .with_description(description);
 
-        match service.insert_command(command).await {
-            Ok(command) => Ok(ProcessOutput::success()
-                .stderr(format_msg!(
-                    config.theme,
-                    "Command stored: {}",
-                    config.theme.secondary.apply(&command.cmd)
-                ))
-                .fileout(command.cmd)),
-            Err(AppError::UserFacing(err)) => Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}"))),
-            Err(AppError::Unexpected(report)) => Err(report),
-        }
+        let command = service.insert_command(command).await?;
+        Ok(ProcessOutput::success()
+            .stderr(format_msg!(
+                config.theme,
+                "Command stored: {}",
+                config.theme.secondary.apply(&command.cmd)
+            ))
+            .fileout(command.cmd))
     }
 }
 
@@ -103,7 +96,7 @@ impl InteractiveProcess for BookmarkCommandProcess {
         service: IntelliShellService,
         inline: bool,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<Box<dyn Component>> {
+    ) -> Result<Box<dyn Component>> {
         let BookmarkCommandProcess {
             command,
             alias,

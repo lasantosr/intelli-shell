@@ -24,7 +24,6 @@ use crate::{
     model::VariableCompletion,
     process::ProcessOutput,
     service::{FORBIDDEN_COMPLETION_ROOT_CMD_CHARS, FORBIDDEN_COMPLETION_VARIABLE_CHARS, IntelliShellService},
-    utils::resolve_completion,
     widgets::{CustomTextArea, ErrorPopup, NewVersionBanner},
 };
 
@@ -559,7 +558,7 @@ impl Component for EditCompletionComponent {
 impl EditCompletionComponent {
     /// Runs the provider command and updates the state with the output
     async fn test_provider_command(&mut self, completion: &VariableCompletion) -> Result<bool> {
-        match resolve_completion(completion, None).await {
+        match self.service.resolve_completion(completion, None).await {
             Ok(suggestions) if suggestions.is_empty() => {
                 let mut state = self.state.lock();
                 state.last_output = Some(Ok("... empty output ...".to_string()));

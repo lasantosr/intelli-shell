@@ -16,11 +16,15 @@ RUN mkdir -p /etc/apt/keyrings && \
 # Install system dependencies
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
+    # SSH Server
+    openssh-server \
     # GitHub CLI
     gh \
     # Shells
     zsh \
     fish \
+    dash \
+    busybox \
     # Utilities
     vim \
     sudo \
@@ -47,6 +51,11 @@ RUN curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/ca
 
 # Install Nushell and other cargo utilities
 RUN cargo binstall --no-confirm --no-symlinks nu cargo-audit cargo-nextest cargo-hack mdbook
+
+# Install PowerShell Core (pwsh)
+RUN curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/install-powershell.sh | bash && \
+    ln -s /usr/bin/pwsh /usr/local/bin/powershell && \
+    rm -rf /var/lib/apt/lists/*
 
 # Create a non-root user and grant sudo privileges
 ARG USERNAME=rust

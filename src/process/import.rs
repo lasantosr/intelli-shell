@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use color_eyre::Result;
 use futures_util::StreamExt;
 use indicatif::ProgressBar;
 use tokio_util::sync::CancellationToken;
@@ -13,7 +12,7 @@ use crate::{
         pick::{ImportExportPickerComponent, ImportExportPickerComponentMode},
     },
     config::Config,
-    errors::AppError,
+    errors::Result,
     format_error,
     process::InteractiveProcess,
     service::IntelliShellService,
@@ -26,7 +25,7 @@ impl Process for ImportItemsProcess {
         config: Config,
         service: IntelliShellService,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<ProcessOutput> {
+    ) -> Result<ProcessOutput> {
         let dry_run = self.dry_run;
 
         // If AI is enabled
@@ -54,19 +53,13 @@ impl Process for ImportItemsProcess {
         };
 
         // Check retrieval result
-        let mut items = match res {
-            Ok(s) => s,
-            Err(AppError::UserFacing(err)) => {
-                return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")));
-            }
-            Err(AppError::Unexpected(report)) => return Err(report),
-        };
+        let mut items = res?;
 
         // Print them out when in dry-run
         if dry_run {
             let mut stdout = String::new();
             while let Some(item) = items.next().await {
-                stdout += &item.map_err(AppError::into_report)?.to_string();
+                stdout += &item?.to_string();
                 stdout += "\n";
             }
             if stdout.is_empty() {
@@ -76,13 +69,8 @@ impl Process for ImportItemsProcess {
             }
         } else {
             // Or import them when not dry-run
-            match service.import_items(items, false).await {
-                Ok(stats) => Ok(stats.into_output(&config.theme)),
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
-            }
+            let stats = service.import_items(items, false).await?;
+            Ok(stats.into_output(&config.theme))
         }
     }
 }

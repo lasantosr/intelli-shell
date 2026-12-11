@@ -1,0 +1,12 @@
+EXAMPLES:
+    # Connect to remote server using default login shell
+    intelli-shell ssh user@example.com
+
+    # Connect specifying port and identity key file
+    intelli-shell ssh -p 2222 -i ~/.ssh/id_ed25519 user@example.com
+
+    # Specify login name separately and override remote shell to ash
+    intelli-shell ssh example.com -l admin -s ash
+
+    # Pass extra flags to ssh command line
+    intelli-shell ssh user@example.com -- -v -o StrictHostKeyChecking=accept-new

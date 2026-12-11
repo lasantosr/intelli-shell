@@ -4,8 +4,8 @@ The `tldr fetch` command downloads command examples from the official [tldr page
 repository and imports them into your IntelliShell library.
 
 This is a great way to quickly populate your library with a vast collection of common and useful commands. The imported
-examples are stored in a separate `tldr` category so they don't mix with your personal bookmarks. Once fetched, they will
-appear in your search results, giving you instant access to a massive library of commands.
+examples are stored in a separate `tldr` category so they don't mix with your personal bookmarks. Once fetched, they
+will appear in your search results, giving you instant access to a massive library of commands.
 
 > 💡 **Tip**: You can re-run this command at any time to update your local copy of the tldr pages to the latest
 > version.
@@ -20,8 +20,8 @@ intelli-shell tldr fetch [OPTIONS] [CATEGORY]
 
 - **`CATEGORY`** Specifies which `tldr` category (a collection of pages) to fetch.
 
-  If omitted, IntelliShell automatically fetches the `common` pages as well as the pages for your current operating system
-  (e.g., `linux`, `osx`, or `windows`).
+  If omitted, IntelliShell automatically fetches the `common` pages as well as the pages for your current operating
+  system (e.g., `linux`, `osx`, or `windows`).
 
   For a full list of available categories, you can visit the
   [tldr pages repository](https://github.com/tldr-pages/tldr/tree/main/pages).

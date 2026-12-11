@@ -14,8 +14,8 @@ The most fundamental workflow in IntelliShell is saving a command you use often.
   git checkout {{branch}}
   ```
 
-- With the command still on the line, press <kbd>Ctrl</kbd>+<kbd>B</kbd>. The bookmarking UI will appear, pre-filling the
-  command you just typed.
+- With the command still on the line, press <kbd>Ctrl</kbd>+<kbd>B</kbd>. The bookmarking UI will appear, pre-filling
+  the command you just typed.
 
 - Now, let's add some useful details:
   - **Alias**: `gco` (a short, memorable name for quick searching)
@@ -69,8 +69,8 @@ see how this works.
 
 - **Bookmark another command**
 
-  Type `docker run -it --rm {{image}}` into your terminal, press <kbd>Ctrl</kbd>+<kbd>B</kbd>, and add a description with
-  a hashtag like `Run a temporary #docker image`.
+  Type `docker run -it --rm {{image}}` into your terminal, press <kbd>Ctrl</kbd>+<kbd>B</kbd>, and add a description
+  with a hashtag like `Run a temporary #docker image`.
 
 - **Discover and filter by hashtag**
 

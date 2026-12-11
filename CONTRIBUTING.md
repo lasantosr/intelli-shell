@@ -44,6 +44,20 @@ Once you have the prerequisites, you can set up your development environment wit
     cargo test
     ```
 
+    By default, remote integration tests gracefully skip shells that are not installed locally (e.g. `zsh`, `fish`, `dash`, `ash`, `pwsh`, `nu`). To strictly require and enforce all supported shells (as configured in CI, Devcontainer, and Nix):
+
+    - **POSIX / WSL**:
+      ```sh
+      INTELLI_REQUIRE_ALL_SHELLS=1 cargo test --all-features
+      ```
+    - **PowerShell**:
+      ```powershell
+      $env:INTELLI_REQUIRE_ALL_SHELLS=1; cargo test --all-features
+      ```
+
+    > [!TIP]
+    > To run only unit tests without executing shell integration tests, run `cargo test --lib`.
+
 4. **Format the code**: Before committing your changes, make sure to format the code using the nightly toolchain:
 
     ```sh

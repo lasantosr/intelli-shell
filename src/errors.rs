@@ -124,6 +124,9 @@ pub enum UserFacingError {
     /// The operation was cancelled by the user
     #[strum(to_string = "Operation cancelled by user")]
     Cancelled,
+    /// Reading from standard input is not supported in an interactive remote REPL session
+    #[strum(to_string = "Reading from standard input (-) is not supported inside an interactive remote REPL session")]
+    StdinUnsupported,
     /// The regex pattern provided for a search is invalid
     #[strum(to_string = "Invalid regex pattern")]
     InvalidRegex,
@@ -253,6 +256,15 @@ pub enum UserFacingError {
     /// The target path is invalid for the requested trust operation
     #[strum(to_string = "Invalid trust path: {0}")]
     TrustInvalidPath(String),
+    /// An error occurred during a remote REPL session
+    #[strum(to_string = "Remote session failed: {0}")]
+    RemoteSessionFailed(String),
+    /// The provided SSH destination is invalid
+    #[strum(to_string = "Invalid SSH destination: {0}")]
+    InvalidSshDestination(String),
+    /// Failed to open the configuration file in the user's editor
+    #[strum(to_string = "Failed to open config file {0}: {1}")]
+    ConfigEditorFailed(String, String),
 }
 
 impl AppError {

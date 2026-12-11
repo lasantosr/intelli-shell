@@ -1,12 +1,52 @@
+//! Application configuration schema, loading logic, and parity verification.
+//!
+//! This module is governed by two core design pillars:
+//!
+//! # Pillar 1: Top-to-Bottom Stratification & Isomorphism
+//! The file is organized into sequential phases:
+//! 1. **Data Types (Pure Schema)**: Structs and enums only; serves as a clean data dictionary without logic.
+//! 2. **Application Logic (`impl`)**: Methods (`Config::init`), validation, and client factories.
+//! 3. **Default Implementations (`impl Default`)**: Default values and prompt templates (keeps large strings away from
+//!    schema).
+//! 4. **Default Functions (`default_*`)**: Serde and macro default constructors.
+//! 5. **Additional Trait Implementations**: `From`, `Deserialize`, etc.
+//! 6. **Custom Deserializers (`deserialize_*`)**: Serde helper functions.
+//! 7. **Utility Methods**: Parsers and attribute extractors.
+//! 8. **Tests**: Parity and invariant verification suite.
+//!
+//! **Ordering Invariant**: Struct fields, enum variants, and `Default` assignments follow the EXACT order
+//! established in `default_config.toml` (both between sections and within each section). This ensures
+//! seamless side-by-side auditing between code and configuration.
+//!
+//! # Pillar 2: Compile & Test-Time Parity Enforcement
+//! `default_config.toml` is the single source of truth for public documentation and user defaults.
+//! Drift between code and TOML is strictly prevented:
+//! - `#[cfg_attr(not(test), serde(default))]`: Enabled in production so users can supply partial config overrides;
+//!   stripped in tests so Serde fails if any field is omitted from `default_config.toml`.
+//! - `#[cfg_attr(test, derive(Debug, PartialEq))]`: Derived solely for tests to power `assert_eq!` without binary
+//!   bloat.
+//! - **Custom Deserializers**: `keybindings` and `ai.catalog` disable default-merging in tests, requiring all actions
+//!   and models to be explicitly declared in `default_config.toml`.
+//! - `test_default_config`: Asserts exact value equality (`Config::default() == parsed default_config.toml`).
+//!
+//! # How to Add or Modify a Configuration Setting
+//! 1. **Determine Logical Placement**: Decide where the setting belongs based on ergonomics and readability (for
+//!    example, `ai` is placed last because its massive prompt templates would otherwise bury subsequent options).
+//! 2. **Maintain 1:1 Alignment**: Add the setting in that exact relative position across all three locations:
+//!    - The struct definition in the **Data Types** section.
+//!    - Its assignment in the **`impl Default`** section.
+//!    - The key, comments, and default value in `default_config.toml`.
+//! 3. **Verify Parity**: Run `cargo test config::tests::test_default_config` to guarantee schema and value parity.
+
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::PathBuf,
 };
 
 use color_eyre::{
     Result,
-    eyre::{Context, ContextCompat, eyre},
+    eyre::{Context, ContextCompat, bail, eyre},
 };
 use crossterm::{
     event::{KeyCode, KeyEvent, KeyModifiers},
@@ -18,6 +58,7 @@ use serde::{
     Deserialize,
     de::{Deserializer, Error},
 };
+use strum::{AsRefStr, Display, EnumString, VariantArray};
 
 use crate::{
     ai::{AiClient, AiProviderBase},
@@ -30,6 +71,9 @@ use crate::{
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[cfg_attr(not(test), serde(default))]
 pub struct Config {
+    /// Path from which the configuration was loaded (or attempted to be loaded)
+    #[serde(skip)]
+    pub config_path: PathBuf,
     /// Directory where the data must be stored
     pub data_dir: PathBuf,
     /// Whether to check for updates
@@ -40,6 +84,8 @@ pub struct Config {
     pub trusted_paths: Vec<String>,
     /// Configuration for the Terminal User Interface (TUI)
     pub tui: TuiConfig,
+    /// Configuration for the default gist when importing or exporting
+    pub gist: GistConfig,
     /// Configuration for the search command
     pub search: SearchConfig,
     /// Configuration settings for application logging
@@ -52,12 +98,31 @@ pub struct Config {
     pub keybindings: KeyBindingsConfig,
     /// Configuration for the visual theme of the TUI
     pub theme: Theme,
-    /// Configuration for the default gist when importing or exporting
-    pub gist: GistConfig,
     /// Configuration to tune the search algorithm
     pub tuning: SearchTuning,
+    /// Configuration for interactive remote REPL sessions
+    pub remote: RemoteConfig,
     /// Configuration for the AI integration
     pub ai: AiConfig,
+}
+
+/// Configuration for the Terminal User Interface (TUI)
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct TuiConfig {
+    /// Whether to enable keyboard enhancement
+    pub keyboard_enhancement: bool,
+}
+
+/// Configuration settings for the default gist
+#[derive(Clone, Default, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub struct GistConfig {
+    /// Gist unique identifier
+    pub id: String,
+    /// Authentication token to use when writing to the gist
+    pub token: String,
 }
 
 /// Configuration for the search command
@@ -99,35 +164,6 @@ pub struct DestructiveConfig {
 
 #[derive(Clone, Debug)]
 pub struct RegexWrapper(regex::Regex);
-
-impl RegexWrapper {
-    /// Creates a new `RegexWrapper` from a compiled `Regex`
-    pub fn new(re: regex::Regex) -> Self {
-        Self(re)
-    }
-
-    /// Returns `true` if the pattern matches the given text
-    pub fn is_match(&self, text: &str) -> bool {
-        self.0.is_match(text)
-    }
-}
-
-impl PartialEq for RegexWrapper {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.as_str() == other.0.as_str()
-    }
-}
-
-impl<'de> Deserialize<'de> for RegexWrapper {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        let re = regex::Regex::new(&s).map_err(Error::custom)?;
-        Ok(RegexWrapper::new(re))
-    }
-}
 
 /// Configuration for the shell integration hotkeys
 #[derive(Clone, Deserialize)]
@@ -280,103 +316,15 @@ pub struct Theme {
     pub highlight_destructive_secondary: ContentStyle,
 }
 
-/// Configuration settings for the default gist
-#[derive(Clone, Default, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-pub struct GistConfig {
-    /// Gist unique identifier
-    pub id: String,
-    /// Authentication token to use when writing to the gist
-    pub token: String,
-}
-
-/// Configuration for the Terminal User Interface (TUI)
-#[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct TuiConfig {
-    /// Whether to enable keyboard enhancement
-    pub keyboard_enhancement: bool,
-}
-
 /// Holds all tunable parameters for the command and variable search ranking algorithms
 #[derive(Clone, Copy, Default, Deserialize)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[cfg_attr(not(test), serde(default))]
 pub struct SearchTuning {
-    /// Configuration for the command search ranking
-    pub commands: SearchCommandTuning,
     /// Configuration for the variable values ranking
     pub variables: SearchVariableTuning,
-}
-
-/// Configures the ranking parameters for command search
-#[derive(Clone, Copy, Default, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct SearchCommandTuning {
-    /// Defines weights and points for the text relevance component
-    pub text: SearchCommandsTextTuning,
-    /// Defines weights and points for the path-aware usage component
-    pub path: SearchPathTuning,
-    /// Defines points for the total usage component
-    pub usage: SearchUsageTuning,
-}
-
-/// Defines weights and points for the text relevance (FTS) score component
-#[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct SearchCommandsTextTuning {
-    /// Points assigned to the normalized text relevance score in the final calculation
-    pub points: u32,
-    /// Weight for the command within the FTS bm25 calculation
-    pub command: f64,
-    /// Weight for the description field within the FTS bm25 calculation
-    pub description: f64,
-    /// Specific weights for the different strategies within the 'auto' search algorithm
-    pub auto: SearchCommandsTextAutoTuning,
-}
-
-/// Tunable weights for the different matching strategies within the 'auto' search mode
-#[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct SearchCommandsTextAutoTuning {
-    /// Weight multiplier for results from the prefix-based FTS query
-    pub prefix: f64,
-    /// Weight multiplier for results from the fuzzy, all-words-match FTS query
-    pub fuzzy: f64,
-    /// Weight multiplier for results from the relaxed, any-word-match FTS query
-    pub relaxed: f64,
-    /// Boost multiplier to add when the first search term matches the start of the command's text
-    pub root: f64,
-}
-
-/// Configures the path-aware scoring model
-#[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct SearchPathTuning {
-    /// Points assigned to the normalized path score in the final calculation
-    pub points: u32,
-    /// Weight for a usage record that matches the current working directory exactly
-    pub exact: f64,
-    /// Weight for a usage record from an ancestor (parent) directory
-    pub ancestor: f64,
-    /// Weight for a usage record from a descendant (child) directory
-    pub descendant: f64,
-    /// Weight for a usage record from any other unrelated path
-    pub unrelated: f64,
-}
-
-/// Configures the total usage scoring model
-#[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct SearchUsageTuning {
-    /// Points assigned to the normalized total usage in the final calculation
-    pub points: u32,
+    /// Configuration for the command search ranking
+    pub commands: SearchCommandTuning,
 }
 
 /// Configures the ranking parameters for variable values ranking
@@ -410,6 +358,319 @@ pub struct SearchVariableContextTuning {
     pub points: u32,
 }
 
+/// Configures the path-aware scoring model
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct SearchPathTuning {
+    /// Points assigned to the normalized path score in the final calculation
+    pub points: u32,
+    /// Weight for a usage record that matches the current working directory exactly
+    pub exact: f64,
+    /// Weight for a usage record from an ancestor (parent) directory
+    pub ancestor: f64,
+    /// Weight for a usage record from a descendant (child) directory
+    pub descendant: f64,
+    /// Weight for a usage record from any other unrelated path
+    pub unrelated: f64,
+}
+
+/// Configures the ranking parameters for command search
+#[derive(Clone, Copy, Default, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct SearchCommandTuning {
+    /// Defines points for the total usage component
+    pub usage: SearchUsageTuning,
+    /// Defines weights and points for the path-aware usage component
+    pub path: SearchPathTuning,
+    /// Defines weights and points for the text relevance component
+    pub text: SearchCommandsTextTuning,
+}
+
+/// Configures the total usage scoring model
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct SearchUsageTuning {
+    /// Points assigned to the normalized total usage in the final calculation
+    pub points: u32,
+}
+
+/// Defines weights and points for the text relevance (FTS) score component
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct SearchCommandsTextTuning {
+    /// Points assigned to the normalized text relevance score in the final calculation
+    pub points: u32,
+    /// Weight for the command within the FTS bm25 calculation
+    pub command: f64,
+    /// Weight for the description field within the FTS bm25 calculation
+    pub description: f64,
+    /// Specific weights for the different strategies within the 'auto' search algorithm
+    pub auto: SearchCommandsTextAutoTuning,
+}
+
+/// Tunable weights for the different matching strategies within the 'auto' search mode
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct SearchCommandsTextAutoTuning {
+    /// Weight multiplier for results from the prefix-based FTS query
+    pub prefix: f64,
+    /// Weight multiplier for results from the fuzzy, all-words-match FTS query
+    pub fuzzy: f64,
+    /// Weight multiplier for results from the relaxed, any-word-match FTS query
+    pub relaxed: f64,
+    /// Boost multiplier to add when the first search term matches the start of the command's text
+    pub root: f64,
+}
+
+/// Configuration for remote REPL sessions
+#[derive(Clone, Default, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct RemoteConfig {
+    /// Remote REPL prompt configuration
+    #[cfg_attr(not(test), serde(default))]
+    pub prompt: RemotePromptConfig,
+    /// Remote REPL command history configuration
+    #[cfg_attr(not(test), serde(default))]
+    pub history: RemoteHistoryConfig,
+    /// Remote REPL inline autosuggestion configuration
+    #[cfg_attr(not(test), serde(default))]
+    pub hinter: RemoteHinterConfig,
+}
+
+/// Configuration for the interactive remote REPL prompt
+#[derive(Clone, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct RemotePromptConfig {
+    /// Format template for the left prompt in the interactive REPL.
+    pub left: PromptTemplate,
+    /// Optional right prompt template
+    pub right: PromptTemplate,
+    /// Indicator for regular editing mode
+    pub indicator: String,
+    /// Prompt elements (both built-in and user-defined telemetry extensions)
+    pub elements: RemotePromptElementsConfig,
+}
+
+/// Parsed prompt template composed of literal text and dynamic element tokens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromptTemplate {
+    segments: Vec<PromptSegment>,
+}
+
+/// A single segment within a [`PromptTemplate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptSegment {
+    /// Literal text rendered verbatim.
+    Literal(String),
+    /// A built-in prompt token (e.g., `{shell}`, `{user}`, `{cwd}`).
+    Builtin(BuiltinPromptToken),
+    /// A user-defined custom telemetry token (e.g., `{git_branch}`).
+    Custom(String),
+}
+
+macro_rules! define_prompt_elements {
+    (
+        $(
+            #[doc = $doc:literal]
+            $variant:ident ($field:ident : $ty:ty) => $default_fn:expr
+        ),* $(,)?
+    ) => {
+        /// Built-in prompt token placeholders recognized by intelli-shell REPL.
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Display, EnumString, AsRefStr, VariantArray)]
+        #[strum(serialize_all = "snake_case")]
+        pub enum BuiltinPromptToken {
+            $(
+                #[doc = $doc]
+                $variant,
+            )*
+        }
+
+        impl BuiltinPromptToken {
+            /// Static slice of all built-in tokens.
+            pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+            /// Returns an iterator over all built-in token name string representations.
+            pub fn all_names() -> impl Iterator<Item = &'static str> {
+                Self::VARIANTS.iter().map(|v| v.as_ref())
+            }
+        }
+
+        /// Configuration for all remote REPL prompt elements.
+        #[derive(Clone, Debug, PartialEq, Deserialize)]
+        #[cfg_attr(not(test), serde(default))]
+        pub struct RemotePromptElementsConfig {
+            $(
+                #[doc = $doc]
+                pub $field: $ty,
+            )*
+            /// Dynamic user-defined background telemetry commands
+            #[serde(flatten)]
+            pub custom: BTreeMap<String, RemoteElementConfig>,
+        }
+
+        impl Default for RemotePromptElementsConfig {
+            fn default() -> Self {
+                Self {
+                    $(
+                        $field: $default_fn,
+                    )*
+                    custom: BTreeMap::new(),
+                }
+            }
+        }
+    };
+}
+
+define_prompt_elements! {
+    /// Remote shell name element
+    Shell (shell: ElementConfig) => default_element_shell(),
+    /// Remote username element
+    User (user: ElementConfig) => default_element_user(),
+    /// Remote hostname element
+    Host (host: ElementConfig) => default_element_host(),
+    /// Remote working directory element
+    Cwd (cwd: ElementConfig) => default_element_cwd(),
+    /// Current date and time element
+    Date (date: DateElementConfig) => DateElementConfig::default(),
+    /// Command execution duration element
+    Duration (duration: ElementConfig) => default_element_duration(),
+    /// Command exit status code element
+    ExitCode (exit_code: ExitCodeElementConfig) => ExitCodeElementConfig::default(),
+}
+
+/// Standard element configuration specifying optional prefix, suffix, and color styling.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[cfg_attr(not(test), serde(default))]
+pub struct ElementConfig {
+    /// Prefix rendered before the element value when non-empty
+    pub prefix: String,
+    /// Suffix rendered after the element value when non-empty
+    pub suffix: String,
+    /// Content style applied to prefix, value, and suffix. When omitted, inherits from the active theme.
+    #[serde(default, deserialize_with = "deserialize_optional_style")]
+    pub color: Option<ContentStyle>,
+}
+
+/// Date element configuration specifying prefix, suffix, chrono date/time format, and styling.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[cfg_attr(not(test), serde(default))]
+pub struct DateElementConfig {
+    /// Prefix rendered before the date value when non-empty
+    pub prefix: String,
+    /// Suffix rendered after the date value when non-empty
+    pub suffix: String,
+    /// Chrono format specifier string
+    #[serde(deserialize_with = "deserialize_date_format")]
+    pub format: String,
+    /// Content style applied to prefix, value, and suffix. When omitted, inherits from the active theme.
+    #[serde(default, deserialize_with = "deserialize_optional_style")]
+    pub color: Option<ContentStyle>,
+}
+
+/// Exit code element configuration specifying prefix, suffix, colors, and visibility behavior.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[cfg_attr(not(test), serde(default))]
+pub struct ExitCodeElementConfig {
+    /// Prefix rendered before the exit code when non-empty
+    pub prefix: String,
+    /// Suffix rendered after the exit code when non-empty
+    pub suffix: String,
+    /// Content style applied when exit code is 0 (success). When omitted, inherits from the active theme.
+    #[serde(default, deserialize_with = "deserialize_optional_style")]
+    pub ok_color: Option<ContentStyle>,
+    /// Content style applied when exit code is non-zero (failure). When omitted, inherits from the active theme.
+    #[serde(default, deserialize_with = "deserialize_optional_style")]
+    pub error_color: Option<ContentStyle>,
+    /// Whether to omit rendering when exit code is 0
+    pub hide_on_success: bool,
+}
+
+/// Configuration for a custom remote telemetry element.
+///
+/// Supports either a universal fallback `command` or shell-specific overrides
+/// (`bash`, `zsh`, `fish`, `pwsh`) with optional prefix, suffix, and color styling.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RemoteElementConfig {
+    /// Prefix rendered before the element output when non-empty
+    pub prefix: String,
+    /// Suffix rendered after the element output when non-empty
+    pub suffix: String,
+    /// Content style applied to prefix, content, and suffix. When omitted, inherits from the active theme.
+    #[serde(default, deserialize_with = "deserialize_optional_style")]
+    pub color: Option<ContentStyle>,
+    /// Universal command fallback used across shells
+    pub command: Option<String>,
+    /// Bash-specific command override
+    pub bash: Option<String>,
+    /// Zsh-specific command override
+    pub zsh: Option<String>,
+    /// Fish-specific command override
+    pub fish: Option<String>,
+    /// PowerShell-specific command override
+    pub pwsh: Option<String>,
+}
+
+/// Configuration for remote REPL command history persistence and search
+#[derive(Clone, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct RemoteHistoryConfig {
+    /// Whether remote command history is persisted in SQLite per target scope.
+    ///
+    /// When disabled, history remains ephemeral and kept in-memory for the current session only.
+    pub enabled: bool,
+    /// Maximum number of historical command entries to retain per scope.
+    pub max_entries: u32,
+    /// Interactive `Ctrl+R` history search mode ("list" or "inline").
+    pub search: RemoteHistorySearchMode,
+}
+
+/// Interactive `Ctrl+R` history search mode for remote REPL sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteHistorySearchMode {
+    /// Navigable inline list menu under the prompt.
+    #[default]
+    List,
+    /// Single-line inline reverse-search prompt.
+    Inline,
+}
+
+/// Configuration for inline autosuggestions in the interactive remote REPL.
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct RemoteHinterConfig {
+    /// The inline autosuggestion mode ("none", "default", or "cwd").
+    #[cfg_attr(not(test), serde(default))]
+    pub mode: RemoteHinterMode,
+    /// Minimum number of characters typed before autosuggestions trigger.
+    #[cfg_attr(not(test), serde(default = "default_hinter_min_chars"))]
+    pub min_chars: usize,
+}
+
+/// Inline autosuggestion provider mode for interactive remote REPL sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteHinterMode {
+    /// No inline autosuggestions.
+    None,
+    /// Standard Fish-style autosuggestions from recent command history.
+    #[default]
+    Default,
+    /// Directory-aware autosuggestions prioritizing commands previously executed in the current remote working
+    /// directory.
+    Cwd,
+}
+
 /// Main configuration for all AI-related features
 #[derive(Clone, Deserialize)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -417,8 +678,6 @@ pub struct SearchVariableContextTuning {
 pub struct AiConfig {
     /// A global switch to enable or disable all AI-powered functionality
     pub enabled: bool,
-    /// Prompts used by the different ai-enabled features
-    pub prompts: AiPromptsConfig,
     /// Which models from the catalog are used by which feature
     pub models: AiModelsConfig,
     /// A collection of named AI model configurations.
@@ -427,21 +686,8 @@ pub struct AiConfig {
     /// aliases are then referenced by the `suggest`, `fix`, `import`, and `fallback` fields.
     #[serde(deserialize_with = "deserialize_catalog_with_defaults")]
     pub catalog: BTreeMap<String, AiModelConfig>,
-}
-
-/// Configuration for the prompts
-#[derive(Clone, Deserialize)]
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), serde(default))]
-pub struct AiPromptsConfig {
-    /// The prompt to use when generating command suggestions from natural language.
-    pub suggest: String,
-    /// The prompt to use when explaining the fix for a failed command.
-    pub fix: String,
-    /// The prompt to use when importing commands (e.g., from a natural language page).
-    pub import: String,
-    /// The prompt used to generate a command for a dynamic completion.
-    pub completion: String,
+    /// Prompts used by the different ai-enabled features
+    pub prompts: AiPromptsConfig,
 }
 
 /// Configuration for the models to be used
@@ -496,12 +742,6 @@ pub struct OpenAiModelConfig {
     #[serde(default = "default_openai_api_key_env")]
     pub api_key_env: String,
 }
-fn default_openai_url() -> String {
-    "https://api.openai.com/v1".to_string()
-}
-fn default_openai_api_key_env() -> String {
-    "OPENAI_API_KEY".to_string()
-}
 
 /// Configuration for connecting to the Google Gemini API
 #[derive(Clone, Deserialize)]
@@ -515,12 +755,6 @@ pub struct GeminiModelConfig {
     /// The name of the environment variable containing the API key for this model. Defaults to `GEMINI_API_KEY`.
     #[serde(default = "default_gemini_api_key_env")]
     pub api_key_env: String,
-}
-fn default_gemini_url() -> String {
-    "https://generativelanguage.googleapis.com/v1beta".to_string()
-}
-fn default_gemini_api_key_env() -> String {
-    "GEMINI_API_KEY".to_string()
 }
 
 /// Configuration for connecting to the Anthropic API
@@ -536,12 +770,6 @@ pub struct AnthropicModelConfig {
     #[serde(default = "default_anthropic_api_key_env")]
     pub api_key_env: String,
 }
-fn default_anthropic_url() -> String {
-    "https://api.anthropic.com/v1".to_string()
-}
-fn default_anthropic_api_key_env() -> String {
-    "ANTHROPIC_API_KEY".to_string()
-}
 
 /// Configuration for connecting to a local or remote Ollama instance
 #[derive(Clone, Deserialize)]
@@ -556,11 +784,20 @@ pub struct OllamaModelConfig {
     #[serde(default = "default_ollama_api_key_env")]
     pub api_key_env: String,
 }
-fn default_ollama_url() -> String {
-    "http://localhost:11434".to_string()
-}
-fn default_ollama_api_key_env() -> String {
-    "OLLAMA_API_KEY".to_string()
+
+/// Configuration for the prompts
+#[derive(Clone, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(test), serde(default))]
+pub struct AiPromptsConfig {
+    /// The prompt to use when generating command suggestions from natural language.
+    pub suggest: String,
+    /// The prompt to use when explaining the fix for a failed command.
+    pub fix: String,
+    /// The prompt to use when importing commands (e.g., from a natural language page).
+    pub import: String,
+    /// The prompt used to generate a command for a dynamic completion.
+    pub completion: String,
 }
 
 /// Statistics about how the configuration was loaded
@@ -576,20 +813,41 @@ pub struct ConfigLoadStats {
 }
 
 impl Config {
+    /// Resolves the configuration file path from an optional override or the standard user config directory.
+    pub fn resolve_config_path(config_file: Option<PathBuf>) -> Result<PathBuf> {
+        if let Some(path) = config_file {
+            return Ok(path);
+        }
+        let proj_dirs = ProjectDirs::from("org", "IntelliShell", "Intelli-Shell")
+            .wrap_err("Couldn't initialize project directory")?;
+        Ok(proj_dirs.config_dir().join("config.toml"))
+    }
+
+    /// Resolves the remote history database path from the `INTELLI_HISTORY_STORAGE` environment variable
+    /// or defaults to `data_dir/history.db3`.
+    pub fn remote_history_path(&self) -> PathBuf {
+        if let Some(path) = std::env::var_os("INTELLI_HISTORY_STORAGE") {
+            PathBuf::from(path)
+        } else {
+            self.data_dir.join("history.db3")
+        }
+    }
+
     /// Initializes the application configuration.
     ///
     /// Attempts to load the configuration from the user's config directory (`config.toml`). If the file does not exist
     /// or has missing fields, it falls back to default values.
     pub fn init(config_file: Option<PathBuf>) -> Result<(Self, ConfigLoadStats)> {
         // Initialize directories
+        let default_config_path = config_file.is_none();
+        let config_path = Self::resolve_config_path(config_file)?;
         let proj_dirs = ProjectDirs::from("org", "IntelliShell", "Intelli-Shell")
             .wrap_err("Couldn't initialize project directory")?;
-        let config_dir = proj_dirs.config_dir().to_path_buf();
 
         // Initialize the stats and config
         let mut stats = ConfigLoadStats {
-            default_config_path: config_file.is_none(),
-            config_path: config_file.unwrap_or_else(|| config_dir.join("config.toml")),
+            default_config_path,
+            config_path,
             config_loaded: false,
             default_data_dir: false,
         };
@@ -604,6 +862,7 @@ impl Config {
             // Use default values if not found
             Config::default()
         };
+        config.config_path = stats.config_path.clone();
         // If no data dir is provided, use the default
         if config.data_dir.as_os_str().is_empty() {
             stats.default_data_dir = true;
@@ -668,11 +927,29 @@ impl Config {
             }
         }
 
+        // Validate remote configuration
+        config
+            .remote
+            .validate()
+            .map_err(|e| eyre!("Couldn't parse config file {}\n\n{e}", stats.config_path.display()))?;
+
         // Create the data directory if not found
         fs::create_dir_all(&config.data_dir)
             .wrap_err_with(|| format!("Could't create data dir {}", config.data_dir.display()))?;
 
         Ok((config, stats))
+    }
+}
+
+impl RegexWrapper {
+    /// Creates a new `RegexWrapper` from a compiled `Regex`
+    pub fn new(re: regex::Regex) -> Self {
+        Self(re)
+    }
+
+    /// Returns `true` if the pattern matches the given text
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
     }
 }
 
@@ -738,30 +1015,6 @@ impl ShellBinding {
             (Shell::Powershell, ShellModifier::Alt, ShellKey::Space) => "Alt+Spacebar".to_string(),
             (Shell::Powershell, ShellModifier::Alt, ShellKey::Char(c)) => format!("Alt+{c}"),
         }
-    }
-}
-
-impl From<ShellBinding> for KeyEvent {
-    fn from(binding: ShellBinding) -> Self {
-        let modifiers = match binding.modifier {
-            ShellModifier::Ctrl => KeyModifiers::CONTROL,
-            ShellModifier::Alt => KeyModifiers::ALT,
-        };
-        let code = match binding.key {
-            ShellKey::Space => KeyCode::Char(' '),
-            ShellKey::Char(c) => KeyCode::Char(c),
-        };
-        KeyEvent::new(code, modifiers)
-    }
-}
-impl<'de> Deserialize<'de> for ShellBinding {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        let event = parse_key_event(&raw).map_err(D::Error::custom)?;
-        ShellBinding::new(event).map_err(D::Error::custom)
     }
 }
 
@@ -864,6 +1117,142 @@ impl Theme {
     }
 }
 
+impl RemoteConfig {
+    /// Validates configuration invariants for remote prompt templates and telemetry elements
+    pub fn validate(&self) -> Result<()> {
+        self.prompt.validate()
+    }
+
+    /// Returns references to remote telemetry elements that are actively referenced
+    /// in `prompt.left` or `prompt.right`.
+    pub fn active_elements(&self) -> Vec<(&str, &RemoteElementConfig)> {
+        self.prompt.active_elements()
+    }
+}
+
+impl RemotePromptConfig {
+    /// Validates configuration invariants for remote prompt templates and telemetry elements:
+    /// 1. Custom element names must be valid token identifiers, and each definition must have at least a fallback
+    ///    `command` or a shell override.
+    /// 2. Every custom placeholder in `left` and `right` must be defined in `elements.custom`.
+    pub fn validate(&self) -> Result<()> {
+        // 1. Verify date element chrono format string is valid
+        if !is_valid_chrono_format(&self.elements.date.format) {
+            bail!(
+                "Invalid chrono date format '{}' in [remote.prompt.elements.date]",
+                self.elements.date.format
+            );
+        }
+
+        // 2. Verify custom element names are valid identifiers and definitions are non-empty
+        for (key, custom) in &self.elements.custom {
+            if !is_valid_token_identifier(key) {
+                bail!(
+                    "Invalid custom element name '{key}' in [remote.prompt.elements]: must be non-empty and contain \
+                     only ASCII alphanumeric characters or underscores"
+                );
+            }
+            if custom.is_empty() {
+                bail!(
+                    "Element '{key}' in [remote.prompt.elements] must define at least a fallback 'command' or a \
+                     shell-specific definition"
+                );
+            }
+        }
+
+        // 2. Verify all custom tokens referenced in templates exist in elements.custom
+        let mut checked_tokens = HashSet::new();
+        for token in self.left.custom_tokens().chain(self.right.custom_tokens()) {
+            if !checked_tokens.insert(token) {
+                continue;
+            }
+            if !self.elements.custom.contains_key(token) {
+                let mut valid_options: Vec<String> = BuiltinPromptToken::all_names().map(String::from).collect();
+                valid_options.extend(self.elements.custom.keys().cloned());
+                valid_options.sort_unstable();
+                bail!(
+                    "Unknown prompt variable '{{{token}}}'. Valid options: {}",
+                    valid_options.join(", ")
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Returns references to custom remote telemetry elements that are actively referenced
+    /// in `left` or `right`.
+    pub fn active_elements(&self) -> Vec<(&str, &RemoteElementConfig)> {
+        let mut referenced = HashSet::new();
+        let mut active = Vec::new();
+        for token in self.left.custom_tokens().chain(self.right.custom_tokens()) {
+            if referenced.insert(token)
+                && let Some((k, elem)) = self.elements.custom.get_key_value(token)
+            {
+                active.push((k.as_str(), elem));
+            }
+        }
+        active
+    }
+}
+
+impl PromptTemplate {
+    /// Parses a raw template string into a structured [`PromptTemplate`].
+    pub fn new(template: &str) -> Self {
+        Self {
+            segments: parse_prompt_segments(template),
+        }
+    }
+
+    /// Returns `true` if the template contains no segments.
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// Returns the ordered slice of parsed segments in this template.
+    pub fn segments(&self) -> &[PromptSegment] {
+        &self.segments
+    }
+
+    /// Returns an iterator over all custom token names referenced in this template.
+    pub fn custom_tokens(&self) -> impl Iterator<Item = &str> {
+        self.segments.iter().filter_map(|seg| match seg {
+            PromptSegment::Custom(name) => Some(name.as_str()),
+            PromptSegment::Literal(_) | PromptSegment::Builtin(_) => None,
+        })
+    }
+}
+
+impl RemoteElementConfig {
+    /// Checks if no commands or shell overrides are configured for this element.
+    pub fn is_empty(&self) -> bool {
+        let Self {
+            prefix: _,
+            suffix: _,
+            color: _,
+            command,
+            bash,
+            zsh,
+            fish,
+            pwsh,
+        } = self;
+
+        command.is_none() && bash.is_none() && zsh.is_none() && fish.is_none() && pwsh.is_none()
+    }
+}
+
+impl RemoteHinterConfig {
+    /// Returns the configured inline autosuggestion mode.
+    pub fn mode(&self) -> RemoteHinterMode {
+        self.mode
+    }
+
+    /// Returns the minimum number of characters required before displaying hints.
+    pub fn min_chars(&self) -> usize {
+        self.min_chars
+    }
+}
+
 impl AiConfig {
     /// Retrieves a client configured for the `suggest` action
     pub fn suggest_client(&self) -> crate::errors::Result<AiClient<'_>> {
@@ -921,6 +1310,7 @@ impl AiConfig {
         )
     }
 }
+
 impl AiModelConfig {
     pub fn provider(&self) -> &dyn AiProviderBase {
         match self {
@@ -935,23 +1325,26 @@ impl AiModelConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_path: PathBuf::new(),
             data_dir: PathBuf::new(),
             check_updates: true,
             inline: true,
             trusted_paths: Vec::new(),
             tui: TuiConfig::default(),
+            gist: GistConfig::default(),
             search: SearchConfig::default(),
             logs: LogsConfig::default(),
             destructive: DestructiveConfig::default(),
             hotkeys: ShellHotkeys::default(),
             keybindings: KeyBindingsConfig::default(),
             theme: Theme::default(),
-            gist: GistConfig::default(),
             tuning: SearchTuning::default(),
+            remote: RemoteConfig::default(),
             ai: AiConfig::default(),
         }
     }
 }
+
 impl Default for TuiConfig {
     fn default() -> Self {
         Self {
@@ -959,6 +1352,7 @@ impl Default for TuiConfig {
         }
     }
 }
+
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
@@ -969,6 +1363,7 @@ impl Default for SearchConfig {
         }
     }
 }
+
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
@@ -977,6 +1372,7 @@ impl Default for LogsConfig {
         }
     }
 }
+
 impl Default for ShellHotkeys {
     fn default() -> Self {
         Self {
@@ -999,6 +1395,7 @@ impl Default for ShellHotkeys {
         }
     }
 }
+
 impl Default for KeyBindingsConfig {
     fn default() -> Self {
         Self(BTreeMap::from([
@@ -1063,6 +1460,7 @@ impl Default for KeyBindingsConfig {
         ]))
     }
 }
+
 impl Default for Theme {
     fn default() -> Self {
         let primary = ContentStyle::new();
@@ -1114,31 +1512,19 @@ impl Default for Theme {
         }
     }
 }
-impl Default for SearchCommandsTextTuning {
+
+impl Default for SearchVariableCompletionTuning {
     fn default() -> Self {
-        Self {
-            points: 600,
-            command: 2.0,
-            description: 1.0,
-            auto: SearchCommandsTextAutoTuning::default(),
-        }
+        Self { points: 200 }
     }
 }
-impl Default for SearchCommandsTextAutoTuning {
+
+impl Default for SearchVariableContextTuning {
     fn default() -> Self {
-        Self {
-            prefix: 1.5,
-            fuzzy: 1.0,
-            relaxed: 0.5,
-            root: 2.0,
-        }
+        Self { points: 700 }
     }
 }
-impl Default for SearchUsageTuning {
-    fn default() -> Self {
-        Self { points: 100 }
-    }
-}
+
 impl Default for SearchPathTuning {
     fn default() -> Self {
         Self {
@@ -1150,46 +1536,99 @@ impl Default for SearchPathTuning {
         }
     }
 }
-impl Default for SearchVariableCompletionTuning {
+
+impl Default for SearchUsageTuning {
     fn default() -> Self {
-        Self { points: 200 }
+        Self { points: 100 }
     }
 }
-impl Default for SearchVariableContextTuning {
+
+impl Default for SearchCommandsTextTuning {
     fn default() -> Self {
-        Self { points: 700 }
+        Self {
+            points: 600,
+            command: 2.0,
+            description: 1.0,
+            auto: SearchCommandsTextAutoTuning::default(),
+        }
     }
 }
-fn default_ai_catalog() -> BTreeMap<String, AiModelConfig> {
-    BTreeMap::from([
-        (
-            "main".to_string(),
-            AiModelConfig::Gemini(GeminiModelConfig {
-                model: "gemini-flash-latest".to_string(),
-                url: default_gemini_url(),
-                api_key_env: default_gemini_api_key_env(),
-            }),
-        ),
-        (
-            "fallback".to_string(),
-            AiModelConfig::Gemini(GeminiModelConfig {
-                model: "gemini-flash-lite-latest".to_string(),
-                url: default_gemini_url(),
-                api_key_env: default_gemini_api_key_env(),
-            }),
-        ),
-    ])
+
+impl Default for SearchCommandsTextAutoTuning {
+    fn default() -> Self {
+        Self {
+            prefix: 1.5,
+            fuzzy: 1.0,
+            relaxed: 0.5,
+            root: 2.0,
+        }
+    }
 }
+
+impl Default for RemotePromptConfig {
+    fn default() -> Self {
+        Self {
+            left: PromptTemplate::new("{shell} {user}{host}:{cwd}"),
+            right: PromptTemplate::default(),
+            indicator: String::from("$ "),
+            elements: RemotePromptElementsConfig::default(),
+        }
+    }
+}
+
+impl Default for DateElementConfig {
+    fn default() -> Self {
+        Self {
+            prefix: String::from("["),
+            suffix: String::from("]"),
+            format: String::from("%Y-%m-%d %H:%M:%S"),
+            color: None,
+        }
+    }
+}
+
+impl Default for ExitCodeElementConfig {
+    fn default() -> Self {
+        Self {
+            prefix: String::from("["),
+            suffix: String::from("]"),
+            ok_color: None,
+            error_color: None,
+            hide_on_success: true,
+        }
+    }
+}
+
+impl Default for RemoteHistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 1000,
+            search: RemoteHistorySearchMode::default(),
+        }
+    }
+}
+
+impl Default for RemoteHinterConfig {
+    fn default() -> Self {
+        Self {
+            mode: RemoteHinterMode::Default,
+            min_chars: default_hinter_min_chars(),
+        }
+    }
+}
+
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             models: AiModelsConfig::default(),
-            prompts: AiPromptsConfig::default(),
             catalog: default_ai_catalog(),
+            prompts: AiPromptsConfig::default(),
         }
     }
 }
+
 impl Default for AiModelsConfig {
     fn default() -> Self {
         Self {
@@ -1201,6 +1640,7 @@ impl Default for AiModelsConfig {
         }
     }
 }
+
 impl Default for AiPromptsConfig {
     fn default() -> Self {
         Self {
@@ -1368,6 +1808,167 @@ To make the command context-aware, you must use a special syntax for optional pa
     }
 }
 
+fn default_element_cwd() -> ElementConfig {
+    ElementConfig {
+        prefix: String::new(),
+        suffix: String::new(),
+        color: None,
+    }
+}
+
+fn default_element_duration() -> ElementConfig {
+    ElementConfig {
+        prefix: String::from("("),
+        suffix: String::from(")"),
+        color: None,
+    }
+}
+
+fn default_element_host() -> ElementConfig {
+    ElementConfig {
+        prefix: String::from("@"),
+        suffix: String::new(),
+        color: None,
+    }
+}
+
+fn default_element_shell() -> ElementConfig {
+    ElementConfig {
+        prefix: String::from("["),
+        suffix: String::from("]"),
+        color: None,
+    }
+}
+
+fn default_element_user() -> ElementConfig {
+    ElementConfig {
+        prefix: String::new(),
+        suffix: String::new(),
+        color: None,
+    }
+}
+
+fn default_hinter_min_chars() -> usize {
+    1
+}
+
+fn default_ai_catalog() -> BTreeMap<String, AiModelConfig> {
+    BTreeMap::from([
+        (
+            "main".to_string(),
+            AiModelConfig::Gemini(GeminiModelConfig {
+                model: "gemini-flash-latest".to_string(),
+                url: default_gemini_url(),
+                api_key_env: default_gemini_api_key_env(),
+            }),
+        ),
+        (
+            "fallback".to_string(),
+            AiModelConfig::Gemini(GeminiModelConfig {
+                model: "gemini-flash-lite-latest".to_string(),
+                url: default_gemini_url(),
+                api_key_env: default_gemini_api_key_env(),
+            }),
+        ),
+    ])
+}
+
+fn default_openai_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+
+fn default_openai_api_key_env() -> String {
+    "OPENAI_API_KEY".to_string()
+}
+
+fn default_gemini_url() -> String {
+    "https://generativelanguage.googleapis.com/v1beta".to_string()
+}
+
+fn default_gemini_api_key_env() -> String {
+    "GEMINI_API_KEY".to_string()
+}
+
+fn default_anthropic_url() -> String {
+    "https://api.anthropic.com/v1".to_string()
+}
+
+fn default_anthropic_api_key_env() -> String {
+    "ANTHROPIC_API_KEY".to_string()
+}
+
+fn default_ollama_url() -> String {
+    "http://localhost:11434".to_string()
+}
+
+fn default_ollama_api_key_env() -> String {
+    "OLLAMA_API_KEY".to_string()
+}
+
+impl PartialEq for RegexWrapper {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for RegexWrapper {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        let re = regex::Regex::new(&s).map_err(Error::custom)?;
+        Ok(RegexWrapper::new(re))
+    }
+}
+
+impl From<ShellBinding> for KeyEvent {
+    fn from(binding: ShellBinding) -> Self {
+        let modifiers = match binding.modifier {
+            ShellModifier::Ctrl => KeyModifiers::CONTROL,
+            ShellModifier::Alt => KeyModifiers::ALT,
+        };
+        let code = match binding.key {
+            ShellKey::Space => KeyCode::Char(' '),
+            ShellKey::Char(c) => KeyCode::Char(c),
+        };
+        KeyEvent::new(code, modifiers)
+    }
+}
+
+impl<'de> Deserialize<'de> for ShellBinding {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        let event = parse_key_event(&raw).map_err(D::Error::custom)?;
+        ShellBinding::new(event).map_err(D::Error::custom)
+    }
+}
+
+impl From<&str> for PromptTemplate {
+    fn from(s: &str) -> Self {
+        Self::new(s)
+    }
+}
+
+impl From<String> for PromptTemplate {
+    fn from(s: String) -> Self {
+        Self::new(&s)
+    }
+}
+
+impl<'de> Deserialize<'de> for PromptTemplate {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::new(&raw))
+    }
+}
+
 /// Custom deserialization function for the BTreeMap in KeyBindingsConfig.
 ///
 /// Behavior depends on whether compiled for test or not:
@@ -1450,11 +2051,114 @@ where
 /// Deserializes a string into a [`ContentStyle`].
 ///
 /// Supports color names and modifiers (e.g., "red", "bold", "italic blue", "underline dim green").
-fn deserialize_style<'de, D>(deserializer: D) -> Result<ContentStyle, D::Error>
+pub fn deserialize_style<'de, D>(deserializer: D) -> Result<ContentStyle, D::Error>
 where
     D: Deserializer<'de>,
 {
     parse_style(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
+/// Deserializes an optional string into an `Option<ContentStyle>`.
+///
+/// If empty or "none", returns `Ok(None)`.
+pub fn deserialize_optional_style<'de, D>(deserializer: D) -> Result<Option<ContentStyle>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    match opt {
+        Some(s) if !s.trim().is_empty() && s.trim() != "none" => parse_style(&s).map(Some).map_err(D::Error::custom),
+        _ => Ok(None),
+    }
+}
+
+/// Returns `true` if `format` is a valid `chrono` strftime format string.
+fn is_valid_chrono_format(format: &str) -> bool {
+    !chrono::format::StrftimeItems::new(format).any(|item| matches!(item, chrono::format::Item::Error))
+}
+
+/// Deserializes a `chrono` strftime format string, rejecting invalid specifiers.
+fn deserialize_date_format<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let format = String::deserialize(deserializer)?;
+    if !is_valid_chrono_format(&format) {
+        return Err(D::Error::custom(format!(
+            "Invalid chrono date format '{format}' in [remote.prompt.elements.date]"
+        )));
+    }
+    Ok(format)
+}
+
+/// Custom deserialization for the AI model catalog that merges user-defined models with default models.
+///
+/// User-defined models in the configuration file will override any defaults with the same name.
+/// Any default models not defined by the user will be added to the final catalog.
+fn deserialize_catalog_with_defaults<'de, D>(deserializer: D) -> Result<BTreeMap<String, AiModelConfig>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[allow(unused_mut)]
+    // Deserialize the map as provided in the user's config
+    let mut user_catalog = BTreeMap::<String, AiModelConfig>::deserialize(deserializer)?;
+
+    // Get the default catalog and merge it in
+    #[cfg(not(test))]
+    for (key, default_model) in default_ai_catalog() {
+        user_catalog.entry(key).or_insert(default_model);
+    }
+
+    Ok(user_catalog)
+}
+
+/// Validates whether a string is a valid token or telemetry identifier:
+/// non-empty and consisting only of ASCII alphanumeric characters or underscores.
+pub fn is_valid_token_identifier(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Parses a prompt template string into a sequence of literal and token segments.
+fn parse_prompt_segments(template: &str) -> Vec<PromptSegment> {
+    if template.is_empty() {
+        return Vec::new();
+    }
+
+    let mut segments = Vec::new();
+    let mut literal = String::new();
+    let mut rest = template;
+
+    while let Some(start) = rest.find('{') {
+        literal.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('}') {
+            let candidate = &after_start[..end];
+            if is_valid_token_identifier(candidate) {
+                if !literal.is_empty() {
+                    segments.push(PromptSegment::Literal(std::mem::take(&mut literal)));
+                }
+                if let Ok(builtin) = candidate.parse::<BuiltinPromptToken>() {
+                    segments.push(PromptSegment::Builtin(builtin));
+                } else {
+                    segments.push(PromptSegment::Custom(candidate.to_string()));
+                }
+                rest = &after_start[end + 1..];
+            } else {
+                literal.push('{');
+                rest = after_start;
+            }
+        } else {
+            literal.push('{');
+            rest = after_start;
+        }
+    }
+
+    literal.push_str(rest);
+    if !literal.is_empty() {
+        segments.push(PromptSegment::Literal(literal));
+    }
+
+    segments
 }
 
 /// Parses a string representation of a key event into a [`KeyEvent`].
@@ -1560,7 +2264,7 @@ fn parse_color(raw: &str) -> Result<Option<Color>, String> {
 /// Parses a string into a [`ContentStyle`], including attributes and foreground color.
 ///
 /// Examples: "red", "bold", "italic blue", "underline dim green".
-fn parse_style(raw: &str) -> Result<ContentStyle, String> {
+pub fn parse_style(raw: &str) -> Result<ContentStyle, String> {
     let raw_lower = raw.to_ascii_lowercase();
     let (remaining, attributes) = extract_style_attributes(&raw_lower);
     let mut style = ContentStyle::new();
@@ -1676,27 +2380,6 @@ fn parse_color_inner(raw: &str) -> Result<Color, String> {
             }
         }
     })
-}
-
-/// Custom deserialization for the AI model catalog that merges user-defined models with default models.
-///
-/// User-defined models in the configuration file will override any defaults with the same name.
-/// Any default models not defined by the user will be added to the final catalog.
-fn deserialize_catalog_with_defaults<'de, D>(deserializer: D) -> Result<BTreeMap<String, AiModelConfig>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[allow(unused_mut)]
-    // Deserialize the map as provided in the user's config
-    let mut user_catalog = BTreeMap::<String, AiModelConfig>::deserialize(deserializer)?;
-
-    // Get the default catalog and merge it in
-    #[cfg(not(test))]
-    for (key, default_model) in default_ai_catalog() {
-        user_catalog.entry(key).or_insert(default_model);
-    }
-
-    Ok(user_catalog)
 }
 
 #[cfg(test)]
@@ -2005,6 +2688,270 @@ mod tests {
     }
 
     #[test]
+    fn test_remote_config_validation_success_with_defaults() {
+        let cfg = RemoteConfig::default();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn test_remote_config_validation_with_valid_elements_and_tokens() {
+        let mut cfg = RemoteConfig::default();
+        cfg.prompt.left = PromptTemplate::new("{shell} {user}{host}:{cwd} {git_branch} ");
+        cfg.prompt.right = PromptTemplate::new("{duration} [exit: {exit_code}]");
+        cfg.prompt.elements.custom.insert(
+            "git_branch".to_string(),
+            RemoteElementConfig {
+                command: Some("git rev-parse --abbrev-ref HEAD".to_string()),
+                ..Default::default()
+            },
+        );
+        // Unreferenced element is allowed
+        cfg.prompt.elements.custom.insert(
+            "k8s_ctx".to_string(),
+            RemoteElementConfig {
+                command: Some("kubectl config current-context".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(cfg.validate().is_ok());
+
+        let active = cfg.active_elements();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].0, "git_branch");
+    }
+
+    #[test]
+    fn test_remote_config_validation_rejects_invalid_element_name() {
+        let mut cfg = RemoteConfig::default();
+        cfg.prompt.elements.custom.insert(
+            "git-branch".to_string(),
+            RemoteElementConfig {
+                command: Some("git branch --show-current".to_string()),
+                ..Default::default()
+            },
+        );
+        let err = cfg.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Invalid custom element name 'git-branch' in [remote.prompt.elements]")
+        );
+    }
+
+    #[test]
+    fn test_remote_config_validation_rejects_empty_element() {
+        let mut cfg = RemoteConfig::default();
+        cfg.prompt
+            .elements
+            .custom
+            .insert("custom".to_string(), RemoteElementConfig::default());
+        let err = cfg.validate().unwrap_err();
+        assert!(err.to_string().contains("must define at least a fallback 'command'"));
+    }
+
+    #[test]
+    fn test_date_element_config_deserialization_validates_chrono_format() {
+        let valid: DateElementConfig = toml::from_str(
+            r#"
+            prefix = "["
+            suffix = "]"
+            format = "%H:%M:%S"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(valid.format, "%H:%M:%S");
+
+        let empty: DateElementConfig = toml::from_str(
+            r#"
+            prefix = ""
+            suffix = ""
+            format = ""
+            "#,
+        )
+        .unwrap();
+        assert_eq!(empty.format, "");
+
+        let invalid_spec = toml::from_str::<DateElementConfig>(
+            r#"
+            prefix = ""
+            suffix = ""
+            format = "%Q"
+            "#,
+        )
+        .unwrap_err();
+        assert!(invalid_spec.to_string().contains("Invalid chrono date format '%Q'"));
+
+        let trailing_percent = toml::from_str::<DateElementConfig>(
+            r#"
+            prefix = ""
+            suffix = ""
+            format = "%H:%"
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            trailing_percent
+                .to_string()
+                .contains("Invalid chrono date format '%H:%'")
+        );
+    }
+
+    #[test]
+    fn test_remote_config_validation_rejects_invalid_date_format() {
+        let mut cfg = RemoteConfig::default();
+        cfg.prompt.elements.date.format = "%Q".to_string();
+        let err = cfg.validate().unwrap_err();
+        assert!(err.to_string().contains("Invalid chrono date format '%Q'"));
+    }
+
+    #[test]
+    fn test_remote_config_validation_rejects_unknown_tokens() {
+        let mut cfg = RemoteConfig::default();
+        cfg.prompt.left = PromptTemplate::new("{unknown_var} {user}{host} ");
+        let err = cfg.validate().unwrap_err();
+        assert!(err.to_string().contains("Unknown prompt variable '{unknown_var}'"));
+    }
+
+    #[test]
+    fn test_prompt_template_parsing_and_custom_tokens() {
+        let tpl = PromptTemplate::new("[{shell}] {user}{host}:{cwd} {git_branch} exit:{exit_code} {duration}");
+        assert_eq!(
+            tpl.segments(),
+            &[
+                PromptSegment::Literal("[".to_string()),
+                PromptSegment::Builtin(BuiltinPromptToken::Shell),
+                PromptSegment::Literal("] ".to_string()),
+                PromptSegment::Builtin(BuiltinPromptToken::User),
+                PromptSegment::Builtin(BuiltinPromptToken::Host),
+                PromptSegment::Literal(":".to_string()),
+                PromptSegment::Builtin(BuiltinPromptToken::Cwd),
+                PromptSegment::Literal(" ".to_string()),
+                PromptSegment::Custom("git_branch".to_string()),
+                PromptSegment::Literal(" exit:".to_string()),
+                PromptSegment::Builtin(BuiltinPromptToken::ExitCode),
+                PromptSegment::Literal(" ".to_string()),
+                PromptSegment::Builtin(BuiltinPromptToken::Duration),
+            ]
+        );
+        assert_eq!(tpl.custom_tokens().collect::<Vec<_>>(), vec!["git_branch"]);
+
+        let literal_only = PromptTemplate::new("$ ");
+        assert_eq!(literal_only.segments(), &[PromptSegment::Literal("$ ".to_string())]);
+        assert!(literal_only.custom_tokens().next().is_none());
+
+        let invalid_braces = PromptTemplate::new("{invalid token} {} {good_1} {unclosed");
+        assert_eq!(
+            invalid_braces.segments(),
+            &[
+                PromptSegment::Literal("{invalid token} {} ".to_string()),
+                PromptSegment::Custom("good_1".to_string()),
+                PromptSegment::Literal(" {unclosed".to_string()),
+            ]
+        );
+        assert_eq!(invalid_braces.custom_tokens().collect::<Vec<_>>(), vec!["good_1"]);
+    }
+
+    #[test]
+    fn test_is_valid_token_identifier() {
+        assert!(is_valid_token_identifier("valid_token"));
+        assert!(is_valid_token_identifier("token123"));
+        assert!(is_valid_token_identifier("TOKEN"));
+        assert!(is_valid_token_identifier("_leading_underscore"));
+        assert!(!is_valid_token_identifier(""));
+        assert!(!is_valid_token_identifier("invalid-hyphen"));
+        assert!(!is_valid_token_identifier("invalid space"));
+        assert!(!is_valid_token_identifier("invalid.dot"));
+    }
+
+    #[test]
+    fn test_remote_history_config_deserialization() {
+        // Full configuration
+        let full_toml = r#"
+            enabled = true
+            max_entries = 1000
+            search = "list"
+        "#;
+        let default_cfg: RemoteHistoryConfig = toml::from_str(full_toml).unwrap();
+        assert!(default_cfg.enabled);
+        assert_eq!(default_cfg.max_entries, 1000);
+        assert_eq!(default_cfg.search, RemoteHistorySearchMode::List);
+
+        // Disabled history with inline search mode
+        let disabled_toml = r#"
+            enabled = false
+            max_entries = 500
+            search = "inline"
+        "#;
+        let disabled_cfg: RemoteHistoryConfig = toml::from_str(disabled_toml).unwrap();
+        assert!(!disabled_cfg.enabled);
+        assert_eq!(disabled_cfg.max_entries, 500);
+        assert_eq!(disabled_cfg.search, RemoteHistorySearchMode::Inline);
+    }
+
+    #[test]
+    fn test_remote_hinter_config_deserialization() {
+        // Table mode format with custom min_chars
+        let table_toml = r#"
+            mode = "cwd"
+            min_chars = 3
+        "#;
+        let table_cfg: RemoteHinterConfig = toml::from_str(table_toml).unwrap();
+        assert_eq!(table_cfg.mode, RemoteHinterMode::Cwd);
+        assert_eq!(table_cfg.min_chars, 3);
+
+        // Disabled hinter
+        let none_toml = r#"
+            mode = "none"
+            min_chars = 1
+        "#;
+        let none_cfg: RemoteHinterConfig = toml::from_str(none_toml).unwrap();
+        assert_eq!(none_cfg.mode, RemoteHinterMode::None);
+        assert_eq!(none_cfg.min_chars, 1);
+
+        // Default struct values
+        let empty_cfg = RemoteHinterConfig::default();
+        assert_eq!(empty_cfg.mode, RemoteHinterMode::Default);
+        assert_eq!(empty_cfg.min_chars, 1);
+    }
+
+    #[test]
+    fn test_remote_element_config_deserialization_and_is_empty() {
+        let minimal_toml = r#"
+            [git_branch]
+            command = "git rev-parse --abbrev-ref HEAD"
+        "#;
+        #[derive(Deserialize)]
+        struct Wrapper {
+            git_branch: RemoteElementConfig,
+        }
+        let parsed: Wrapper = toml::from_str(minimal_toml).unwrap();
+        assert_eq!(
+            parsed.git_branch.command.as_deref(),
+            Some("git rev-parse --abbrev-ref HEAD")
+        );
+        assert_eq!(parsed.git_branch.prefix, "");
+        assert_eq!(parsed.git_branch.suffix, "");
+        assert!(!parsed.git_branch.is_empty());
+
+        let full_toml = r#"
+            [git_branch]
+            command = "git rev-parse"
+            prefix = "("
+            suffix = ")"
+            color = "yellow"
+            pwsh = "(git branch)"
+        "#;
+        let parsed_full: Wrapper = toml::from_str(full_toml).unwrap();
+        assert_eq!(parsed_full.git_branch.command.as_deref(), Some("git rev-parse"));
+        assert_eq!(parsed_full.git_branch.prefix, "(");
+        assert_eq!(parsed_full.git_branch.suffix, ")");
+        assert_eq!(parsed_full.git_branch.pwsh.as_deref(), Some("(git branch)"));
+        assert!(!parsed_full.git_branch.is_empty());
+
+        let empty = RemoteElementConfig::default();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
     fn test_docs_configuration_anchors() -> Result<()> {
         let config_str = fs::read_to_string("default_config.toml").wrap_err("Couldn't read default config file")?;
 
@@ -2161,5 +3108,56 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn test_remote_element_config_is_empty() {
+        let empty = RemoteElementConfig {
+            command: None,
+            bash: None,
+            zsh: None,
+            fish: None,
+            pwsh: None,
+            ..Default::default()
+        };
+        assert!(empty.is_empty());
+
+        let non_empty = RemoteElementConfig {
+            command: Some("cmd".to_string()),
+            bash: None,
+            zsh: None,
+            fish: None,
+            pwsh: None,
+            ..Default::default()
+        };
+        assert!(!non_empty.is_empty());
+    }
+
+    #[test]
+    fn test_remote_history_path_resolution() {
+        let config = Config {
+            data_dir: PathBuf::from("/custom/data/dir"),
+            ..Default::default()
+        };
+        // When INTELLI_HISTORY_STORAGE is not set
+        unsafe {
+            std::env::remove_var("INTELLI_HISTORY_STORAGE");
+        }
+        assert_eq!(
+            config.remote_history_path(),
+            PathBuf::from("/custom/data/dir/history.db3")
+        );
+
+        // When INTELLI_HISTORY_STORAGE is set
+        unsafe {
+            std::env::set_var("INTELLI_HISTORY_STORAGE", "/custom/override/history.db3");
+        }
+        assert_eq!(
+            config.remote_history_path(),
+            PathBuf::from("/custom/override/history.db3")
+        );
+        unsafe {
+            std::env::remove_var("INTELLI_HISTORY_STORAGE");
+        }
     }
 }

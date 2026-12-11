@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    fmt::Write,
     path::{Path, PathBuf},
     pin::pin,
 };
@@ -9,14 +10,21 @@ use sha2::{Digest, Sha256};
 use tokio::fs::File;
 use tracing::instrument;
 
-use super::{IntelliShellService, collect_intellishell_files_from_location, import::parse_import_items};
+use super::{
+    ExecutionTarget, IntelliShellService, collect_intellishell_files_from_location, collect_remote_workspace_files,
+    import::parse_import_items, parse_remote_workspace_dir,
+};
 use crate::{
     errors::{Result, UserFacingError},
     model::{
-        CATEGORY_WORKSPACE, ImportExportItem, ImportStats, SOURCE_WORKSPACE, TrustedCompletion, VariableCompletion,
-        WorkspaceTrustKind, WorkspaceTrustRecord,
+        CATEGORY_WORKSPACE, ImportExportItem, ImportStats, SOURCE_WORKSPACE, TargetScope, TrustedCompletion,
+        VariableCompletion, WorkspaceTrustKind, WorkspaceTrustRecord,
     },
-    utils::{matches_trusted_paths, resolve_workspace_path},
+    remote::RemotePathKind,
+    utils::{
+        format_remote_workspace_key, is_remote_workspace_key, matches_remote_trusted_paths, matches_trusted_paths,
+        normalize_remote_dir, parse_remote_workspace_key, resolve_remote_dir_from_input, resolve_workspace_path,
+    },
 };
 
 /// Pending interactive trust prompt for an untrusted workspace `.intellishell` file or directory.
@@ -72,9 +80,30 @@ fn normalize_and_hash_completions(
     let mut hasher = Sha256::new();
     hasher.update(json.as_bytes());
     let digest = hasher.finalize();
-    let hash = format!("{digest:x}");
+    let mut hash = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hash, "{byte:02x}");
+    }
 
     Ok((normalized, json, hash))
+}
+
+enum TrustTarget {
+    Local(PathBuf),
+    Remote {
+        scope: TargetScope,
+        remote_dir: String,
+        key: String,
+    },
+}
+
+impl TrustTarget {
+    fn into_key(self) -> String {
+        match self {
+            Self::Local(p) => p.to_string_lossy().into_owned(),
+            Self::Remote { key, .. } => key,
+        }
+    }
 }
 
 impl IntelliShellService {
@@ -86,13 +115,38 @@ impl IntelliShellService {
         completions: Vec<VariableCompletion>,
         trusted_paths: &[String],
     ) -> Result<WorkspaceTrustResolution> {
+        let auto_trusted = matches_trusted_paths(workspace_path, trusted_paths);
+        let ws_key = workspace_path.to_string_lossy().into_owned();
+        self.resolve_workspace_trust_inner(ws_key, completions, auto_trusted)
+            .await
+    }
+
+    /// Evaluates the trust policy for a canonical remote workspace location
+    /// that contains 1 or more completions.
+    pub(super) async fn resolve_remote_workspace_trust(
+        &self,
+        workspace_key: &str,
+        remote_home: Option<&str>,
+        remote_is_windows: bool,
+        completions: Vec<VariableCompletion>,
+        trusted_paths: &[String],
+    ) -> Result<WorkspaceTrustResolution> {
+        let auto_trusted = matches_remote_trusted_paths(workspace_key, remote_home, trusted_paths, remote_is_windows);
+        self.resolve_workspace_trust_inner(workspace_key.to_string(), completions, auto_trusted)
+            .await
+    }
+
+    async fn resolve_workspace_trust_inner(
+        &self,
+        ws_key: String,
+        completions: Vec<VariableCompletion>,
+        auto_trusted: bool,
+    ) -> Result<WorkspaceTrustResolution> {
         let (trusted_completions, completions_json, completions_hash) = normalize_and_hash_completions(&completions)?;
 
-        if matches_trusted_paths(workspace_path, trusted_paths) {
+        if auto_trusted {
             return Ok(WorkspaceTrustResolution::Trusted(completions));
         }
-
-        let ws_key = workspace_path.to_string_lossy().into_owned();
 
         // Check persistent SQLite trust record for this workspace directory
         let previous_completions = match self.storage.get_workspace_trust(&ws_key).await? {
@@ -120,6 +174,50 @@ impl IntelliShellService {
             completions_json,
             previous_completions,
         }))
+    }
+
+    async fn resolve_trust_target(&self, path: Option<PathBuf>) -> Result<TrustTarget> {
+        if let ExecutionTarget::Remote(rt) = &self.target {
+            let active_scope = rt.target_scope();
+            let (scope, remote_dir, key) = if let Some(ref p) = path
+                && is_remote_workspace_key(&p.to_string_lossy())
+            {
+                let (scope, remote_dir, key) = parse_remote_workspace_key(&p.to_string_lossy())?;
+                if scope != active_scope {
+                    return Err(UserFacingError::TrustInvalidPath(format!(
+                        "{key} (target '{scope}' does not match active remote session '{active_scope}'; run locally \
+                         or in a session for '{scope}')"
+                    ))
+                    .into());
+                }
+                (scope, remote_dir, key)
+            } else {
+                let scope_key = active_scope.as_storage_key();
+                let remote_dir = match path {
+                    Some(p) => resolve_remote_dir_from_input(&p.to_string_lossy(), rt.cwd(), rt.home())?,
+                    None => normalize_remote_dir(rt.cwd()),
+                };
+                let key = format_remote_workspace_key(&scope_key, &remote_dir);
+                (active_scope, remote_dir, key)
+            };
+
+            match rt.check_path_kind(&remote_dir).await? {
+                RemotePathKind::Dir => return Ok(TrustTarget::Remote { scope, remote_dir, key }),
+                RemotePathKind::File => return Err(UserFacingError::TrustInvalidPath(key).into()),
+                RemotePathKind::Missing => return Err(UserFacingError::TrustPathNotFound(key).into()),
+            }
+        }
+
+        if let Some(ref p) = path {
+            let raw = p.to_string_lossy();
+            if is_remote_workspace_key(&raw) {
+                let (scope, remote_dir, key) = parse_remote_workspace_key(&raw)?;
+                return Ok(TrustTarget::Remote { scope, remote_dir, key });
+            }
+        }
+
+        let workspace_path = resolve_workspace_path(path).await?;
+        Ok(TrustTarget::Local(workspace_path))
     }
 
     /// Applies the user's interactive trust decision: persists to SQLite if requested and imports
@@ -176,8 +274,7 @@ impl IntelliShellService {
     /// Persists a `folder_allow` trust record for the workspace resolved from `path`.
     #[instrument(skip_all)]
     pub async fn trust_allow_folder(&self, path: Option<PathBuf>) -> Result<String> {
-        let workspace_path = resolve_workspace_path(path).await?;
-        let ws_key = workspace_path.to_string_lossy().into_owned();
+        let ws_key = self.resolve_trust_target(path).await?.into_key();
         self.storage.upsert_workspace_folder_trust(&ws_key, true).await?;
         Ok(ws_key)
     }
@@ -186,50 +283,116 @@ impl IntelliShellService {
     /// for the workspace resolved from `path`.
     #[instrument(skip_all)]
     pub async fn trust_allow_file(&self, path: Option<PathBuf>) -> Result<(String, usize)> {
-        let workspace_path = resolve_workspace_path(path).await?;
-        let intellishell_path = workspace_path.join(".intellishell");
-        if !tokio::fs::try_exists(&intellishell_path).await? {
-            return Err(UserFacingError::TrustIntellishellNotFound(intellishell_path.display().to_string()).into());
-        }
-
-        let scan_path = intellishell_path.clone();
-        let files = tokio::task::spawn_blocking(move || {
-            let mut seen_files = HashSet::new();
-            let mut files = Vec::new();
-            collect_intellishell_files_from_location(&scan_path, &mut seen_files, &mut files);
-            files
-        })
-        .await?;
-
-        let mut completions = Vec::new();
-        for (file_path, tag_name) in files {
-            let file = File::open(&file_path).await?;
-            let tag = format!("#{}", tag_name.as_deref().unwrap_or("workspace"));
-            let mut items_stream = pin!(parse_import_items(
-                file,
-                vec![tag],
-                CATEGORY_WORKSPACE,
-                SOURCE_WORKSPACE
-            ));
-            while let Some(item_res) = items_stream.next().await {
-                if let ImportExportItem::Completion(cmp) = item_res? {
-                    completions.push(cmp);
+        match self.resolve_trust_target(path).await? {
+            TrustTarget::Local(workspace_path) => {
+                let intellishell_path = workspace_path.join(".intellishell");
+                if !tokio::fs::try_exists(&intellishell_path).await? {
+                    return Err(
+                        UserFacingError::TrustIntellishellNotFound(intellishell_path.display().to_string()).into(),
+                    );
                 }
+
+                let scan_path = intellishell_path.clone();
+                let files = tokio::task::spawn_blocking(move || {
+                    let mut seen_files = HashSet::new();
+                    let mut files = Vec::new();
+                    collect_intellishell_files_from_location(&scan_path, &mut seen_files, &mut files);
+                    files
+                })
+                .await?;
+
+                let mut completions = Vec::new();
+                for (file_path, tag_name) in files {
+                    let file = File::open(&file_path).await?;
+                    let tag = format!("#{}", tag_name.as_deref().unwrap_or("workspace"));
+                    let mut items_stream = pin!(parse_import_items(
+                        file,
+                        vec![tag],
+                        CATEGORY_WORKSPACE,
+                        SOURCE_WORKSPACE
+                    ));
+                    while let Some(item_res) = items_stream.next().await {
+                        if let ImportExportItem::Completion(cmp) = item_res? {
+                            completions.push(cmp);
+                        }
+                    }
+                }
+
+                let (normalized, json, hash) = normalize_and_hash_completions(&completions)?;
+                let ws_key = workspace_path.to_string_lossy().into_owned();
+                self.storage.upsert_workspace_file_trust(&ws_key, &hash, &json).await?;
+
+                Ok((ws_key, normalized.len()))
+            }
+            TrustTarget::Remote { scope, remote_dir, key } => {
+                let Some(remote_ctx) = self.remote_context() else {
+                    return Err(UserFacingError::TrustInvalidPath(format!(
+                        "{key} (`--file` for a remote workspace must be run inside an active remote session for \
+                         {scope})"
+                    ))
+                    .into());
+                };
+                if remote_ctx.target_scope() != scope {
+                    return Err(UserFacingError::TrustInvalidPath(format!(
+                        "{key} (`--file` target '{scope}' does not match active remote session '{}')",
+                        remote_ctx.target_scope()
+                    ))
+                    .into());
+                }
+
+                let output = remote_ctx.discover_workspace_files_in(&remote_dir).await?;
+                let remote_is_windows = remote_ctx.os_info() == "Windows";
+                let mut files: Vec<_> = collect_remote_workspace_files(&output)
+                    .into_iter()
+                    .filter(|(path, _)| {
+                        parse_remote_workspace_dir(path).is_some_and(|dir| {
+                            if remote_is_windows {
+                                dir.eq_ignore_ascii_case(&remote_dir)
+                            } else {
+                                dir == remote_dir
+                            }
+                        })
+                    })
+                    .collect();
+                files.sort_by(|a, b| a.0.cmp(&b.0));
+                if files.is_empty() {
+                    let missing = if key.ends_with('/') {
+                        format!("{key}.intellishell")
+                    } else {
+                        format!("{key}/.intellishell")
+                    };
+                    return Err(UserFacingError::TrustIntellishellNotFound(missing).into());
+                }
+
+                let mut completions = Vec::new();
+                for (remote_path, tag_name) in files {
+                    let content = remote_ctx.read_file(&remote_path).await?;
+                    let tag = format!("#{}", tag_name.as_deref().unwrap_or("workspace"));
+                    let mut items_stream = pin!(parse_import_items(
+                        std::io::Cursor::new(content.into_bytes()),
+                        vec![tag],
+                        CATEGORY_WORKSPACE,
+                        SOURCE_WORKSPACE,
+                    ));
+                    while let Some(item_res) = items_stream.next().await {
+                        if let ImportExportItem::Completion(cmp) = item_res? {
+                            completions.push(cmp);
+                        }
+                    }
+                }
+
+                let (normalized, json, hash) = normalize_and_hash_completions(&completions)?;
+                self.storage.upsert_workspace_file_trust(&key, &hash, &json).await?;
+
+                Ok((key, normalized.len()))
             }
         }
-
-        let (normalized, json, hash) = normalize_and_hash_completions(&completions)?;
-        let ws_key = workspace_path.to_string_lossy().into_owned();
-        self.storage.upsert_workspace_file_trust(&ws_key, &hash, &json).await?;
-
-        Ok((ws_key, normalized.len()))
     }
 
     /// Persists a `folder_deny` record for the workspace resolved from `path`.
     #[instrument(skip_all)]
     pub async fn trust_deny_folder(&self, path: Option<PathBuf>) -> Result<String> {
-        let workspace_path = resolve_workspace_path(path).await?;
-        let ws_key = workspace_path.to_string_lossy().into_owned();
+        let ws_key = self.resolve_trust_target(path).await?.into_key();
         self.storage.upsert_workspace_folder_trust(&ws_key, false).await?;
         Ok(ws_key)
     }
@@ -237,8 +400,7 @@ impl IntelliShellService {
     /// Deletes the SQLite trust/deny record for the workspace resolved from `path`, returning it to Unknown state.
     #[instrument(skip_all)]
     pub async fn trust_reset_path(&self, path: Option<PathBuf>) -> Result<(String, usize)> {
-        let workspace_path = resolve_workspace_path(path).await?;
-        let ws_key = workspace_path.to_string_lossy().into_owned();
+        let ws_key = self.resolve_trust_target(path).await?.into_key();
         let deleted = self.storage.delete_workspace_trust(&ws_key).await?;
         Ok((ws_key, deleted))
     }
@@ -329,6 +491,7 @@ mod tests {
                 SearchCommandsFilter::default(),
                 repo_dir.to_string_lossy(),
                 &SearchTuning::default().commands,
+                &TargetScope::Local,
             )
             .await
             .unwrap();
@@ -512,5 +675,134 @@ mod tests {
         let c_modified = VariableCompletion::new(SOURCE_WORKSPACE, "git", "branch", "git branch -a");
         let (_, _, hash_modified) = normalize_and_hash_completions(&[c_modified]).unwrap();
         assert_ne!(hash_a, hash_modified);
+    }
+
+    #[tokio::test]
+    async fn test_remote_trust_cli_operations_ssh_uri_and_active_session() {
+        use std::sync::Arc;
+
+        use crate::remote::{CommandCapture, RemoteContext, RemoteShell, testing::RecordingExecutor};
+
+        let local_service = test_service().await;
+
+        // 1. Explicit ssh:// URI works from local CLI for folder allow, deny, reset
+        let allowed = local_service
+            .trust_allow_folder(Some(PathBuf::from("ssh://alice@prod/opt/app/.intellishell")))
+            .await
+            .unwrap();
+        assert_eq!(allowed, "ssh://alice@prod/opt/app");
+        let rec = local_service
+            .storage
+            .get_workspace_trust("ssh://alice@prod/opt/app")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.kind, WorkspaceTrustKind::FolderAllow);
+
+        // --file with ssh:// from local CLI without an active matching session errors cleanly
+        assert!(
+            local_service
+                .trust_allow_file(Some(PathBuf::from("ssh://alice@prod/opt/app")))
+                .await
+                .is_err()
+        );
+
+        let denied = local_service
+            .trust_deny_folder(Some(PathBuf::from("ssh://alice@prod/opt/app")))
+            .await
+            .unwrap();
+        assert_eq!(denied, "ssh://alice@prod/opt/app");
+        let rec = local_service
+            .storage
+            .get_workspace_trust("ssh://alice@prod/opt/app")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.kind, WorkspaceTrustKind::FolderDeny);
+
+        let (_, deleted) = local_service
+            .trust_reset_path(Some(PathBuf::from("ssh://alice@prod/opt/app")))
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1);
+
+        // 2. Active remote session resolves default path & relative path, validates existence/scope, and supports
+        //    --file
+        let executor = Arc::new(RecordingExecutor::with_handler(|command| {
+            if command.contains("cat -- ") {
+                Ok(CommandCapture::new(0, "$ branch: git branch\n".to_string()))
+            } else if command.contains("elif [ -e ") {
+                if command.contains("/missing") {
+                    Ok(CommandCapture::new(0, "missing\n".to_string()))
+                } else if command.contains("/some-file") {
+                    Ok(CommandCapture::new(0, "file\n".to_string()))
+                } else {
+                    Ok(CommandCapture::new(0, "dir\n".to_string()))
+                }
+            } else {
+                Ok(CommandCapture::new(0, "/srv/api/.intellishell\n".to_string()))
+            }
+        }));
+        let mut ctx = RemoteContext::mock("alice@prod").with_executor(executor);
+        ctx.set_cwd("/srv/api".to_string());
+        ctx.set_remote_shell(Some(RemoteShell::Bash));
+
+        let remote_service = local_service.with_remote_context(Some(ctx));
+        // Mismatched remote URI fails for all trust commands inside active session
+        assert!(
+            remote_service
+                .trust_allow_folder(Some(PathBuf::from("ssh://other@host/srv/api")))
+                .await
+                .is_err()
+        );
+        assert!(
+            remote_service
+                .trust_deny_folder(Some(PathBuf::from("ssh://other@host/srv/api")))
+                .await
+                .is_err()
+        );
+        assert!(
+            remote_service
+                .trust_reset_path(Some(PathBuf::from("ssh://other@host/srv/api")))
+                .await
+                .is_err()
+        );
+        assert!(
+            remote_service
+                .trust_allow_file(Some(PathBuf::from("ssh://other@host/srv/api")))
+                .await
+                .is_err()
+        );
+        // Nonexistent or non-directory remote path fails inside active session
+        assert!(
+            remote_service
+                .trust_allow_folder(Some(PathBuf::from("./missing")))
+                .await
+                .is_err()
+        );
+        assert!(
+            remote_service
+                .trust_allow_folder(Some(PathBuf::from("/some-file")))
+                .await
+                .is_err()
+        );
+        // Same-remote ssh:// URI succeeds when directory exists
+        let same_remote = remote_service
+            .trust_allow_folder(Some(PathBuf::from("ssh://alice@prod/srv/api")))
+            .await
+            .unwrap();
+        assert_eq!(same_remote, "ssh://alice@prod/srv/api");
+
+        let (key, count) = remote_service.trust_allow_file(None).await.unwrap();
+        assert_eq!(key, "ssh://alice@prod/srv/api");
+        assert_eq!(count, 1);
+
+        let rec = remote_service
+            .storage
+            .get_workspace_trust("ssh://alice@prod/srv/api")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(rec.kind, WorkspaceTrustKind::FileContent { .. }));
     }
 }
