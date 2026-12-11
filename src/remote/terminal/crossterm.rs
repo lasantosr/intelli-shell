@@ -82,16 +82,19 @@ impl LocalTerminal for CrosstermTerminal {
     }
 
     fn enter_raw(&mut self) -> RawModeGuard {
-        let stream = EventStream::new();
-        if let Ok(mut lock) = self.active_stream.lock() {
-            *lock = Some(stream);
-        }
         let stream_slot = self.active_stream.clone();
-        RawModeGuard::with_cleanup(true, move || {
+        let guard = RawModeGuard::with_cleanup(true, move || {
             if let Ok(mut lock) = stream_slot.lock() {
                 *lock = None;
             }
-        })
+        });
+        if guard.is_enabled() {
+            let stream = EventStream::new();
+            if let Ok(mut lock) = self.active_stream.lock() {
+                *lock = Some(stream);
+            }
+        }
+        guard
     }
 
     async fn next_event(&mut self) -> Option<Event> {
@@ -123,19 +126,21 @@ mod tests {
         // Before entering raw mode, no active stream
         assert!(terminal.active_stream.lock().unwrap().is_none());
 
-        // Enter raw mode creates guard and instantiates stream
+        // Enter raw mode creates guard and instantiates stream when a TTY is available;
+        // in headless environments (e.g., CI runners), it cleanly stays a no-op without panicking.
         {
             let mut guard = terminal.enter_raw();
-            assert!(terminal.active_stream.lock().unwrap().is_some());
+            assert_eq!(terminal.active_stream.lock().unwrap().is_some(), guard.is_enabled());
             guard.disable();
+            assert!(!guard.is_enabled());
             // Disabling guard drops active stream
             assert!(terminal.active_stream.lock().unwrap().is_none());
         }
 
         // Dropping guard also drops active stream
         {
-            let _guard = terminal.enter_raw();
-            assert!(terminal.active_stream.lock().unwrap().is_some());
+            let guard = terminal.enter_raw();
+            assert_eq!(terminal.active_stream.lock().unwrap().is_some(), guard.is_enabled());
         }
         assert!(terminal.active_stream.lock().unwrap().is_none());
     }

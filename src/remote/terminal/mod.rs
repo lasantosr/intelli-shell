@@ -48,24 +48,23 @@ pub struct RawModeGuard {
 impl RawModeGuard {
     /// Creates a raw mode guard, optionally enabling raw mode immediately.
     pub fn new(enable_now: bool) -> Self {
-        if enable_now {
-            let _ = enable_raw_mode();
-        }
         Self {
-            enabled: enable_now,
+            enabled: enable_now && enable_raw_mode().is_ok(),
             cleanup: None,
         }
     }
 
     /// Creates a raw mode guard with an additional cleanup closure invoked when raw mode is disabled or dropped.
     pub fn with_cleanup(enable_now: bool, cleanup: impl FnOnce() + Send + 'static) -> Self {
-        if enable_now {
-            let _ = enable_raw_mode();
-        }
         Self {
-            enabled: enable_now,
+            enabled: enable_now && enable_raw_mode().is_ok(),
             cleanup: Some(Box::new(cleanup)),
         }
+    }
+
+    /// Returns `true` if raw mode was successfully enabled and has not yet been disabled.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Disables raw mode if currently enabled, and executes any pending cleanup callback.
