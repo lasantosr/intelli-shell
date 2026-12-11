@@ -136,7 +136,16 @@ impl IntelliShellService {
         Arc::new(move |cmd: String| {
             let service = service.clone();
             Box::pin(async move {
-                match tokio::time::timeout(COMMAND_TIMEOUT, service.execute_command_stdout(&cmd)).await {
+                #[cfg(feature = "remote")]
+                let timeout = if service.is_remote() {
+                    crate::remote::transport::REMOTE_COMMAND_TIMEOUT
+                } else {
+                    COMMAND_TIMEOUT
+                };
+                #[cfg(not(feature = "remote"))]
+                let timeout = COMMAND_TIMEOUT;
+
+                match tokio::time::timeout(timeout, service.execute_command_stdout(&cmd)).await {
                     Err(_) => Err(String::from("Timeout executing command provider")),
                     Ok(Ok(stdout)) => Ok(stdout),
                     Ok(Err(err)) => Err(match err {

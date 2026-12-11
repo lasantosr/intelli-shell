@@ -332,10 +332,14 @@ impl ExecutionTarget {
     }
 
     /// Returns the working directory context (directory tree locally, cwd info remotely) for AI prompts.
-    pub fn working_dir_summary(&self) -> String {
+    pub async fn working_dir_summary(&self) -> String {
         match self {
             Self::Remote(target) => format!("Current working directory: {}\n", target.cwd()),
-            Self::Local => generate_working_dir_tree(WD_MAX_DEPTH, WD_ENTRY_LIMIT).unwrap_or_default(),
+            Self::Local => tokio::task::spawn_blocking(|| {
+                generate_working_dir_tree(WD_MAX_DEPTH, WD_ENTRY_LIMIT).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default(),
         }
     }
 }
@@ -361,8 +365,8 @@ mod tests {
         assert!(os_summary.contains("- Shell:"));
     }
 
-    #[test]
-    fn test_execution_target_remote_properties() {
+    #[tokio::test]
+    async fn test_execution_target_remote_properties() {
         let mut ctx = RemoteContext::mock("testuser@remote-box:2222");
         ctx.set_cwd("/custom/remote/path".to_string());
         ctx.set_remote_shell(Some(RemoteShell::Fish));
@@ -384,7 +388,7 @@ mod tests {
         assert!(os_summary.contains("Alpine Linux 3.18"));
         assert!(os_summary.contains("Shell: fish"));
 
-        let wd_summary = target.working_dir_summary();
+        let wd_summary = target.working_dir_summary().await;
         assert_eq!(wd_summary, "Current working directory: /custom/remote/path\n");
     }
 

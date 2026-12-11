@@ -144,8 +144,8 @@ impl SqliteStorage {
         self.client
             .conn_mut(|conn| {
                 let tx = conn.transaction()?;
-                let _ = tx.execute("DELETE FROM temp.workspace_command", []);
-                let _ = tx.execute("DELETE FROM temp.workspace_variable_completion", []);
+                tx.execute("DELETE FROM temp.workspace_command", [])?;
+                tx.execute("DELETE FROM temp.workspace_variable_completion", [])?;
                 tx.commit()?;
                 Ok(())
             })

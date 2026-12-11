@@ -15,9 +15,7 @@ pub fn assert_session_init(session: &RemoteSession<Ready>, expected_shell_names:
     let shell_name = session.context().remote_shell().map(|s| s.name()).unwrap_or_default();
 
     assert!(
-        expected_shell_names
-            .iter()
-            .any(|&expected| shell_name.contains(expected)),
+        expected_shell_names.contains(&shell_name),
         "Remote shell '{shell_name}' does not match any expected shell in {expected_shell_names:?}"
     );
 }
@@ -208,5 +206,51 @@ pub async fn run_standard_shell_suite(
     if config.test_sigint {
         assert_sigint_cancellation(&mut session, config.shell_name).await?;
     }
+    Ok(())
+}
+
+/// Verifies history purity and PS1 override resilience for minimal POSIX shells (e.g. `ash`, `dash`).
+pub async fn assert_posix_history_and_ps1_resilience(
+    server: &super::sshd::TestSshServer,
+    shell_path: &str,
+    shell_name: &str,
+) -> color_eyre::Result<()> {
+    let mut session = server.connect_session(Some(shell_path)).await?;
+    let res1 = session
+        .execute(&format!("echo '{shell_name}_cmd_alpha'"))
+        .await
+        .map_err(|err| color_eyre::eyre::eyre!("{err:?}"))?;
+    assert_eq!(res1.status, 0);
+    assert!(res1.output.contains(&format!("{shell_name}_cmd_alpha")));
+    assert!(!res1.output.contains("__POSIX_OK__"));
+    assert!(!res1.output.contains("133;D"));
+
+    let res2 = session
+        .execute(&format!("echo '{shell_name}_cmd_beta'"))
+        .await
+        .map_err(|err| color_eyre::eyre::eyre!("{err:?}"))?;
+    assert_eq!(res2.status, 0);
+    assert!(res2.output.contains(&format!("{shell_name}_cmd_beta")));
+    assert!(!res2.output.contains("__POSIX_OK__"));
+    assert!(!res2.output.contains("133;D"));
+
+    let nonce = session.nonce().to_string();
+    let res_override = session
+        .execute(&format!(
+            "PS1='{shell_name}_custom> $(__e=$?; stty -echo 2>/dev/null; printf \
+             \"\\033]1337;CurrentDir=%s\\007\\033]1337;IntelliShellDone={nonce};%d\\007\\033]133;D;%d\\007\" \"$PWD\" \
+             \"$__e\" \"$__e\")'",
+        ))
+        .await
+        .map_err(|err| color_eyre::eyre::eyre!("{err:?}"))?;
+    assert_eq!(res_override.status, 0);
+
+    let res = session
+        .execute(&format!("echo 'after_{shell_name}_ps1_override'"))
+        .await
+        .map_err(|err| color_eyre::eyre::eyre!("{err:?}"))?;
+    assert_eq!(res.status, 0);
+    assert!(res.output.contains(&format!("after_{shell_name}_ps1_override")));
+
     Ok(())
 }

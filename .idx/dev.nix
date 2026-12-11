@@ -108,7 +108,7 @@ in
       # To run something each time the workspace is (re)started, use the `onStart` hook
       onStart = {
         start-ssh = ''
-          sudo service ssh start 2>/dev/null || sudo /usr/sbin/sshd 2>/dev/null || true
+          sudo service ssh start || sudo /usr/sbin/sshd
         '';
       };
     };

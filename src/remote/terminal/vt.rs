@@ -149,7 +149,7 @@ pub fn key_event_to_bytes(key: &KeyEvent) -> Option<Vec<u8>> {
                     2 => b'Q',
                     3 => b'R',
                     4 => b'S',
-                    _ => unreachable!(),
+                    _ => return None,
                 };
                 if mod_code > 1 {
                     Some(format!("\x1b[1;{mod_code}{}", char_suffix as char).into_bytes())
@@ -157,7 +157,7 @@ pub fn key_event_to_bytes(key: &KeyEvent) -> Option<Vec<u8>> {
                     Some(vec![0x1b, b'O', char_suffix])
                 }
             }
-            5..=12 => {
+            5..=20 => {
                 let base_num = match n {
                     5 => 15,
                     6 => 17,
@@ -167,7 +167,15 @@ pub fn key_event_to_bytes(key: &KeyEvent) -> Option<Vec<u8>> {
                     10 => 21,
                     11 => 23,
                     12 => 24,
-                    _ => unreachable!(),
+                    13 => 25,
+                    14 => 26,
+                    15 => 28,
+                    16 => 29,
+                    17 => 31,
+                    18 => 32,
+                    19 => 33,
+                    20 => 34,
+                    _ => return None,
                 };
                 if mod_code > 1 {
                     Some(format!("\x1b[{base_num};{mod_code}~").into_bytes())
@@ -333,5 +341,33 @@ mod tests {
                 "Failed for Ctrl+{ch}"
             );
         }
+    }
+
+    #[test]
+    fn test_key_event_to_bytes_extended_function_keys() {
+        for (f_num, seq) in [
+            (13, "\x1b[25~"),
+            (14, "\x1b[26~"),
+            (15, "\x1b[28~"),
+            (16, "\x1b[29~"),
+            (17, "\x1b[31~"),
+            (18, "\x1b[32~"),
+            (19, "\x1b[33~"),
+            (20, "\x1b[34~"),
+        ] {
+            assert_eq!(
+                key_event_to_bytes(&KeyEvent::new(KeyCode::F(f_num), KeyModifiers::NONE)),
+                Some(seq.as_bytes().to_vec()),
+                "Failed for F{f_num}"
+            );
+        }
+        assert_eq!(
+            key_event_to_bytes(&KeyEvent::new(KeyCode::F(13), KeyModifiers::SHIFT)),
+            Some(b"\x1b[25;2~".to_vec())
+        );
+        assert_eq!(
+            key_event_to_bytes(&KeyEvent::new(KeyCode::F(21), KeyModifiers::NONE)),
+            None
+        );
     }
 }

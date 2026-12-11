@@ -94,6 +94,12 @@ impl ShellProbeToken {
     pub fn matches(&self, line: &str) -> bool {
         line.contains(self.as_str())
     }
+
+    /// Checks if a trimmed line matches this probe token sentinel exactly.
+    #[inline]
+    pub fn matches_exact(&self, line: &str) -> bool {
+        line == self.as_str()
+    }
 }
 
 /// Remote shell family or variant
@@ -240,9 +246,9 @@ impl RemoteShell {
         }
     }
 
-    /// Checks if a line contains any valid shell probe sentinel token
-    pub fn is_any_probe_token(line: &str) -> bool {
-        ShellProbeToken::VARIANTS.iter().any(|token| token.matches(line))
+    /// Checks if a line matches any valid shell probe sentinel token exactly.
+    pub fn is_exact_probe_token(line: &str) -> bool {
+        ShellProbeToken::VARIANTS.iter().any(|token| token.matches_exact(line))
     }
 
     /// Optional shell-specific precheck command sent during handshake to verify

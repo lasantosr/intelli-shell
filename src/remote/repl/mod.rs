@@ -382,9 +382,7 @@ impl RemoteRepl {
                 fileout,
             }) => {
                 if origin == CommandOrigin::HotkeyTui {
-                    if failed {
-                        self.last_exit_code = 1;
-                    }
+                    self.last_exit_code = i32::from(failed);
                     if interactive {
                         self.output.clear_prompt_area(prompt_display);
                     }
@@ -476,16 +474,16 @@ impl RemoteRepl {
             }
             Err(_) => 1,
         };
-        if let (Some(editor), Some(session)) = (&mut self.line_editor, &self.session) {
-            record_history(
-                editor,
+        if let Some(ctx) = self.session.as_ref().map(|s| s.context().clone()) {
+            self.record_history_async(
                 CommandOrigin::ReplLine,
-                trimmed_cmd,
-                session.context(),
-                &invocation_cwd,
+                trimmed_cmd.to_string(),
+                ctx,
+                invocation_cwd,
                 status,
                 elapsed,
-            );
+            )
+            .await;
         }
         self.apply_local_outcome(res, CommandOrigin::LocalSubcommand, interactive, prompt_display, "", ct)
             .await
@@ -508,12 +506,16 @@ impl RemoteRepl {
             .line_editor
             .as_ref()
             .map_or(user_buf.len(), |e| e.current_insertion_point());
-        self.output
-            .clear_prompt_area_with_buffer(prompt_display, user_buf, cursor_byte);
-        if interactive {
-            let _ = std::io::Write::write_all(&mut self.output, prompt_display.as_bytes());
-        }
-        self.output.flush();
+        let prompt_owned = prompt_display.to_string();
+        let buf_owned = user_buf.to_string();
+        self.with_output_blocking(move |out| {
+            out.clear_prompt_area_with_buffer(&prompt_owned, &buf_owned, cursor_byte);
+            if interactive {
+                let _ = std::io::Write::write_all(out, prompt_owned.as_bytes());
+            }
+            out.flush();
+        })
+        .await;
         drain_crossterm_events();
         let hotkey_ct = ct.child_token();
         let res = run_with_sigint(
@@ -522,7 +524,7 @@ impl RemoteRepl {
                 .dispatch_hotkey(hotkey, user_buf, &history, self.context(), hotkey_ct.clone()),
         )
         .await;
-        self.output.flush();
+        self.with_output_blocking(|out| out.flush()).await;
         drain_crossterm_events();
         self.apply_local_outcome(res, CommandOrigin::HotkeyTui, interactive, prompt_display, user_buf, ct)
             .await
@@ -547,6 +549,8 @@ impl RemoteRepl {
         let exec_ct = cancellation_token.child_token();
         let opts = crate::remote::session::ready::ExecOptions::default().with_cancellation(exec_ct.clone());
         let exec_res = run_with_sigint(&exec_ct, session.execute_with(cmd, opts)).await;
+        let ctx = session.context().clone();
+        let is_alive = session.is_alive();
         match exec_res {
             Ok(result) => {
                 let elapsed = start_time.elapsed();
@@ -560,17 +564,8 @@ impl RemoteRepl {
                 }
                 self.output.flush();
 
-                if let Some(editor) = &mut self.line_editor {
-                    record_history(
-                        editor,
-                        origin,
-                        cmd,
-                        session.context(),
-                        &invocation_cwd,
-                        result.status,
-                        elapsed,
-                    );
-                }
+                self.record_history_async(origin, cmd.to_string(), ctx, invocation_cwd, result.status, elapsed)
+                    .await;
             }
             Err(AppError::UserFacing(err)) => {
                 self.last_exit_code = 1;
@@ -581,7 +576,7 @@ impl RemoteRepl {
                 }
                 self.output.error(&self.config.theme, &err);
                 self.output.flush();
-                if !session.is_alive() {
+                if !is_alive {
                     tracing::info!("Remote session disconnected, exiting REPL.");
                     return Ok(LoopControl::Exit);
                 }
@@ -591,7 +586,7 @@ impl RemoteRepl {
 
         self.dispatcher.on_remote_command_executed().await;
 
-        if !session.is_alive() {
+        if !is_alive {
             tracing::info!("Remote session disconnected, exiting REPL.");
             return Ok(LoopControl::Exit);
         }
@@ -646,7 +641,13 @@ impl RemoteRepl {
                 .as_ref()
                 .map(|s| (s.context().target_scope(), s.context().cwd().to_string()))
                 .unwrap_or_else(|| (crate::model::TargetScope::Local, String::new()));
-            let history = SharedHistory::new(build_history(&self.config, target_scope, self.disable_history));
+            let config_clone = self.config.clone();
+            let disable_history = self.disable_history;
+            let built_history =
+                tokio::task::spawn_blocking(move || build_history(&config_clone, target_scope, disable_history))
+                    .await
+                    .map_err(|e| AppError::Unexpected(color_eyre::Report::from(e)))?;
+            let history = SharedHistory::new(built_history);
             self.shared_history = Some(history.clone());
             self.line_editor = Some(build_line_editor(
                 &self.config,
@@ -727,6 +728,40 @@ impl RemoteRepl {
         }
 
         Ok(())
+    }
+
+    async fn with_output_blocking(&mut self, f: impl FnOnce(&mut ReplOutput) + Send + 'static) {
+        let mut output = std::mem::replace(&mut self.output, ReplOutput::sink());
+        if let Ok(restored) = tokio::task::spawn_blocking(move || {
+            f(&mut output);
+            output
+        })
+        .await
+        {
+            self.output = restored;
+        }
+    }
+
+    async fn record_history_async(
+        &mut self,
+        origin: CommandOrigin,
+        cmd: String,
+        ctx: crate::remote::RemoteContext,
+        invocation_cwd: String,
+        status: i32,
+        elapsed: std::time::Duration,
+    ) {
+        let Some(mut editor) = self.line_editor.take() else {
+            return;
+        };
+        if let Ok(restored) = tokio::task::spawn_blocking(move || {
+            record_history(&mut editor, origin, &cmd, &ctx, &invocation_cwd, status, elapsed);
+            editor
+        })
+        .await
+        {
+            self.line_editor = Some(restored);
+        }
     }
 }
 

@@ -76,7 +76,7 @@ fn is_stripped_interactive_bool_flag(c: char) -> bool {
 }
 
 fn is_stripped_interactive_arg_flag(c: char) -> bool {
-    matches!(c, 'S' | 'O')
+    matches!(c, 'S' | 'O' | 'W')
 }
 
 fn is_stripped_multiplex_bool_flag(c: char) -> bool {
@@ -213,14 +213,17 @@ pub(crate) fn build_multiplexed_ssh_args(
         "-T".to_string(),
         "-n".to_string(),
         "-o".to_string(),
-        "BatchMode=yes".to_string(),
-        "-o".to_string(),
         "ClearAllForwardings=yes".to_string(),
         "-o".to_string(),
         "ControlMaster=no".to_string(),
         "-o".to_string(),
         "PermitLocalCommand=no".to_string(),
     ];
+    #[cfg(not(windows))]
+    {
+        args.push("-o".to_string());
+        args.push("BatchMode=yes".to_string());
+    }
     append_control_path_arg(&mut args, control_socket_path);
     append_common_connection_args(&mut args, spec);
     append_filtered_extra_args(
@@ -319,6 +322,30 @@ mod tests {
     }
 
     #[test]
+    fn test_build_interactive_ssh_args_strips_w_forwarding() {
+        let control_socket = Path::new("/tmp/s.sock");
+        let ready_flag = Path::new("/tmp/ready.flag");
+        let spec = SshConnectionSpec {
+            destination: "user@host".to_string(),
+            port: None,
+            identity: None,
+            login_name: None,
+            shell: None,
+            extra_args: vec![
+                "-W".to_string(),
+                "internal.host:22".to_string(),
+                "-Wother.host:22".to_string(),
+                "-v".to_string(),
+            ],
+        };
+        let args = build_interactive_ssh_args(&spec, control_socket, ready_flag, None);
+        assert!(!args.contains(&"-W".to_string()));
+        assert!(!args.contains(&"internal.host:22".to_string()));
+        assert!(!args.contains(&"-Wother.host:22".to_string()));
+        assert!(args.contains(&"-v".to_string()));
+    }
+
+    #[test]
     fn test_build_multiplexed_ssh_args_strips_forbidden_flags() {
         let control_socket = Path::new("/tmp/sock/s.sock");
         let spec = SshConnectionSpec {
@@ -362,6 +389,7 @@ mod tests {
         assert_eq!(args[0], "-T");
         assert_eq!(args[1], "-n");
         assert_eq!(args.iter().filter(|a| *a == "-n").count(), 1);
+        #[cfg(not(windows))]
         assert!(args.contains(&"BatchMode=yes".to_string()));
         assert!(args.contains(&"ClearAllForwardings=yes".to_string()));
         assert!(args.contains(&"ControlMaster=no".to_string()));

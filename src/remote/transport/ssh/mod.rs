@@ -218,7 +218,7 @@ impl SshCliTransport {
         initial_size: (u16, u16),
         exec_command: Option<&str>,
     ) -> crate::errors::Result<Self> {
-        let session_paths = create_secure_session_paths()?;
+        let session_paths = create_secure_session_paths().await?;
         let control_dir_guard = ControlDirGuard::new(session_paths.control_dir);
         let control_socket_path = session_paths.control_socket_path;
         let ready_flag_path = session_paths.ready_flag_path;
@@ -377,12 +377,12 @@ impl RemoteTransport for SshCliTransport {
         }
     }
 
-    fn poll_auth_ready(&mut self) -> bool {
+    async fn poll_auth_ready(&mut self) -> bool {
         if self.auth_ready {
             return true;
         }
-        if self.ready_flag_path.exists() {
-            let _ = std::fs::remove_file(&self.ready_flag_path);
+        if tokio::fs::try_exists(&self.ready_flag_path).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&self.ready_flag_path).await;
             self.auth_ready = true;
             true
         } else {
@@ -390,8 +390,10 @@ impl RemoteTransport for SshCliTransport {
         }
     }
 
-    fn is_connection_established(&self) -> bool {
-        self.control_socket_path.exists() || self.ready_flag_path.exists() || self.auth_ready
+    async fn is_connection_established(&self) -> bool {
+        self.auth_ready
+            || tokio::fs::try_exists(&self.control_socket_path).await.unwrap_or(false)
+            || tokio::fs::try_exists(&self.ready_flag_path).await.unwrap_or(false)
     }
 
     fn is_diagnostic_noise(&self, line: &str) -> bool {
@@ -450,8 +452,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn test_poll_auth_ready_lifecycle() {
+    #[tokio::test]
+    async fn test_poll_auth_ready_lifecycle() {
         let temp_file = env::temp_dir().join(format!("test-poll-{}.flag", uuid::Uuid::now_v7().simple()));
         let _ = std::fs::remove_file(&temp_file);
 
@@ -493,23 +495,23 @@ mod tests {
         };
 
         // Initially flag doesn't exist -> false
-        assert!(!transport.poll_auth_ready());
+        assert!(!transport.poll_auth_ready().await);
 
         // Create flag file
         std::fs::write(&temp_file, b"ready").unwrap();
         assert!(temp_file.exists());
 
         // First poll -> detects flag, cleans it up, sets auth_ready = true, returns true
-        assert!(transport.poll_auth_ready());
+        assert!(transport.poll_auth_ready().await);
         assert!(!temp_file.exists());
         assert!(transport.auth_ready);
 
         // Subsequent poll -> returns true from cached state
-        assert!(transport.poll_auth_ready());
+        assert!(transport.poll_auth_ready().await);
     }
 
-    #[test]
-    fn test_is_connection_established() {
+    #[tokio::test]
+    async fn test_is_connection_established() {
         let temp_file = env::temp_dir().join(format!("test-est-{}.flag", uuid::Uuid::now_v7().simple()));
         let _ = std::fs::remove_file(&temp_file);
 
@@ -551,16 +553,16 @@ mod tests {
         };
 
         // Freshly constructed: neither control socket nor flag file exists, auth_ready is false
-        assert!(!transport.is_connection_established());
+        assert!(!transport.is_connection_established().await);
 
         // Create flag file: connection is now established
         std::fs::write(&temp_file, b"ready").unwrap();
-        assert!(transport.is_connection_established());
+        assert!(transport.is_connection_established().await);
 
         // Polling auth ready cleans up flag file and caches auth_ready = true
-        assert!(transport.poll_auth_ready());
+        assert!(transport.poll_auth_ready().await);
         assert!(!temp_file.exists());
-        assert!(transport.is_connection_established());
+        assert!(transport.is_connection_established().await);
     }
 
     #[tokio::test]

@@ -76,7 +76,7 @@ pub struct Osc133Decoder {
     nonce: Option<String>,
 }
 
-fn sanitize_osc_string(value: &str, max_chars: usize, keep_tabs: bool) -> String {
+fn sanitize_osc_string(value: &str, max_chars: Option<usize>, keep_tabs: bool) -> String {
     // The ANSI stripper also drops tabs, so it is skipped when tabs must be preserved. This is safe for
     // paths: an ESC byte can never reach this point inside an OSC payload, and it is filtered below anyway.
     let cleaned = if keep_tabs {
@@ -85,21 +85,21 @@ fn sanitize_osc_string(value: &str, max_chars: usize, keep_tabs: bool) -> String
         let stripped = strip_ansi_escapes::strip(value);
         std::borrow::Cow::Owned(String::from_utf8_lossy(&stripped).into_owned())
     };
-    cleaned
-        .chars()
-        .filter(|c| !c.is_control() || (keep_tabs && *c == '\t'))
-        .take(max_chars)
-        .collect()
+    let filtered = cleaned.chars().filter(|c| !c.is_control() || (keep_tabs && *c == '\t'));
+    match max_chars {
+        Some(limit) => filtered.take(limit).collect(),
+        None => filtered.collect(),
+    }
 }
 
 /// Strips ANSI escape sequences, filters out control characters, and truncates to 128 characters.
 pub fn sanitize_telemetry_value(value: &str) -> String {
-    sanitize_osc_string(value, 128, false)
+    sanitize_osc_string(value, Some(128), false)
 }
 
 /// Sanitizes a working directory path, preserving tabs since they are valid in directory names.
 pub(crate) fn sanitize_cwd_value(value: &str) -> String {
-    sanitize_osc_string(value, 1024, true)
+    sanitize_osc_string(value, None, true)
 }
 
 fn is_valid_telemetry_key(key: &str) -> bool {
@@ -233,9 +233,7 @@ impl Osc133Decoder {
                     }
 
                     self.buffer.drain(..DSR_QUERY.len());
-                    if !self.done_this_feed {
-                        events.push(TerminalEvent::QueryCursorPosition);
-                    }
+                    events.push(TerminalEvent::QueryCursorPosition);
                 }
                 None => {
                     let trailing_prefix_len = trailing_escape_prefix_len(&self.buffer);

@@ -128,23 +128,37 @@ chmod 700 "$HOME/.ssh"
 
 if [ ! -f "$HOME/.ssh/id_ed25519" ]; then
   ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+elif [ ! -f "$HOME/.ssh/id_ed25519.pub" ]; then
+  ssh-keygen -y -f "$HOME/.ssh/id_ed25519" > "$HOME/.ssh/id_ed25519.pub"
+  chmod 644 "$HOME/.ssh/id_ed25519.pub"
 fi
 
-if ! grep -q -f "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/authorized_keys" 2>/dev/null; then
+if ! grep -q -F -f "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/authorized_keys" 2>/dev/null; then
   cat "$HOME/.ssh/id_ed25519.pub" >> "$HOME/.ssh/authorized_keys"
   chmod 600 "$HOME/.ssh/authorized_keys"
 fi
 
-cat << EOF > "$HOME/.ssh/config"
-Host localhost 127.0.0.1
-  StrictHostKeyChecking no
-  UserKnownHostsFile /dev/null
-  IdentityFile ~/.ssh/id_ed25519
-EOF
+touch "$HOME/.ssh/config"
 chmod 600 "$HOME/.ssh/config"
+if ! grep -q '^# BEGIN intelli-shell-test$' "$HOME/.ssh/config"; then
+  cat << 'EOF' >> "$HOME/.ssh/config"
+# BEGIN intelli-shell-test
+Host localhost 127.0.0.1
+  StrictHostKeyChecking accept-new
+  IdentityFile ~/.ssh/id_ed25519
+# END intelli-shell-test
+EOF
+fi
 
 echo "Starting SSH server..."
-sudo service ssh start || true
+if ! sudo service ssh start; then
+  echo "ERROR: Failed to start SSH service." >&2
+  exit 1
+fi
+if ! pgrep -x sshd >/dev/null 2>&1; then
+  echo "ERROR: sshd is not running after starting SSH service." >&2
+  exit 1
+fi
 
 # --- Run Initial Cargo Build ---
 echo "Running initial cargo build..."

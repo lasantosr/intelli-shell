@@ -46,7 +46,8 @@ If you update hotkeys in your `config.toml`:
 2. Reload your shell profile (e.g., `source ~/.bashrc` or `source ~/.zshrc`) or open a new terminal session.
 
 When using [**Remote Sessions**](../guide/remote_sessions.md) (such as `intelli-shell ssh <host>`), the hotkeys are read
-automatically from your local configuration and active immediately.
+automatically from your local `config.toml` and active immediately. Note that the `INTELLI_*_HOTKEY` environment
+variable overrides documented below are not honored in remote sessions.
 
 ## Environment Variable Overrides
 

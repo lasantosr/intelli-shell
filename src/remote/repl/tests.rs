@@ -270,11 +270,8 @@ async fn test_repl_handles_transport_eof_during_execution() {
     let captured_err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
     let captured_out = String::from_utf8(stdout_buf.lock().unwrap().clone()).unwrap();
     assert!(
-        captured_err.contains("disconnected")
-            || captured_out.contains("disconnected")
-            || captured_err.contains("failed")
-            || captured_err.contains("Error"),
-        "Expected failure or disconnect message, got err: {captured_err:?}, out: {captured_out:?}"
+        captured_err.contains("disconnected") || captured_out.contains("disconnected"),
+        "Expected disconnect message, got err: {captured_err:?}, out: {captured_out:?}"
     );
 }
 

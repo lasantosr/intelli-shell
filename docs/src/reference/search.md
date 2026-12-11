@@ -75,9 +75,9 @@ as a logical AND, unless grouped by the `|` (OR) operator.
 
 | Syntax   | Match Type         | Description                                                                          |
 | :------- | :----------------- | :----------------------------------------------------------------------------------- |
-| `text`   | **Fuzzy**          | Characters must appear in order, but not necessarily onsecutively                    |
-| `'text`  | **Exact**          | Must contain the exact substring text`                                               |
-| `'text'` | **Word**           | Must contain `text` as a whole ord                                                   |
+| `text`   | **Fuzzy**          | Characters must appear in order, but not necessarily consecutively                   |
+| `'text`  | **Exact**          | Must contain the exact substring `text`                                              |
+| `'text'` | **Word**           | Must contain `text` as a whole word                                                  |
 | `^text`  | **Prefix**         | Must begin with the exact string `text`                                              |
 | `text$`  | **Suffix**         | Must end with the exact string `text`                                                |
 | `!text`  | **Inverse**        | Must *not* contain the exact substring `text`                                        |

@@ -9,6 +9,7 @@ use crossterm::event::Event;
 use tokio::sync::Mutex as TokioMutex;
 
 use super::{LocalTerminal, RawModeGuard};
+use crate::errors::Result;
 
 /// Non-interactive [`LocalTerminal`] implementation that performs no raw mode operations,
 /// yields no keyboard events (pending indefinitely), and routes output to an optional in-memory capture buffer.
@@ -57,7 +58,7 @@ impl LocalTerminal for HeadlessTerminal {
         self.size
     }
 
-    fn enter_raw(&mut self) -> RawModeGuard {
+    fn enter_raw(&mut self) -> Result<RawModeGuard> {
         RawModeGuard::new(false)
     }
 
@@ -85,7 +86,7 @@ mod tests {
         assert!(!term.is_interactive());
         assert_eq!(term.size(), Some((80, 24)));
 
-        let mut guard = term.enter_raw();
+        let mut guard = term.enter_raw().unwrap();
         guard.disable();
 
         term.write_output(b"hello world").await;

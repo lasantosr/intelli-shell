@@ -42,6 +42,14 @@ impl ReplOutput {
         Self { stdout, stderr }
     }
 
+    /// Creates a no-op `ReplOutput` discarding all output.
+    pub(crate) fn sink() -> Self {
+        Self {
+            stdout: Box::new(io::sink()),
+            stderr: Box::new(io::sink()),
+        }
+    }
+
     /// Creates a test `ReplOutput` capturing stdout and stderr into thread-safe memory buffers.
     pub fn new_captured() -> (Self, CapturedBuffer, CapturedBuffer) {
         let stdout_buf = Arc::new(Mutex::new(Vec::new()));

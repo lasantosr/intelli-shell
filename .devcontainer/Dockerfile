@@ -53,7 +53,7 @@ RUN curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/ca
 RUN cargo binstall --no-confirm --no-symlinks nu cargo-audit cargo-nextest cargo-hack mdbook
 
 # Install PowerShell Core (pwsh)
-RUN curl -sSL https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/install-powershell.sh | bash && \
+RUN curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/install-powershell.sh | bash && \
     ln -s /usr/bin/pwsh /usr/local/bin/powershell && \
     rm -rf /var/lib/apt/lists/*
 

@@ -58,7 +58,7 @@ intelli-shell ssh -p 2222 -i ~/.ssh/id_ed25519 user@example.com
 intelli-shell ssh example.com -l admin -s ash
 
 # Pass extra flags directly to SSH
-intelli-shell ssh user@example.com -- -v -o StrictHostKeyChecking=no
+intelli-shell ssh user@example.com -- -v -o StrictHostKeyChecking=accept-new
 ```
 
 ## Variable Values & History Isolation

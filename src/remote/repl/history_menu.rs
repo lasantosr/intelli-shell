@@ -318,6 +318,7 @@ impl Menu for HistoryListMenu {
 fn sanitize_single_line(s: &str) -> String {
     s.chars()
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
         .collect()
 }
 

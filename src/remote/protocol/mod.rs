@@ -39,11 +39,11 @@
 //!        and start timestamp locally. Only the command completion event is needed, which is universally accessible via
 //!        standard `PS1` command substitution on all POSIX shells.
 //!
-//! ## Resilience Design
+//! ## Hook Behavior & Limitations
 //!
-//! In addition to native shell hooks (`PROMPT_COMMAND`, `precmd_functions`), prompt hooks preserve existing user
-//! hooks by chaining rather than overwriting. If a user command sources `~/.bashrc` or resets environment hooks,
-//! the shell integration setup ensures prompt evaluation remains active.
+//! Shell hooks (`PROMPT_COMMAND`, `precmd_functions`, `PS1`, `fish_prompt`, `prompt`) are installed once during session
+//! setup. While `PROMPT_COMMAND` and `precmd_functions` are preserved/chained where supported, `PS1` and `fish_prompt`
+//! are overwritten, and nothing automatically re-arms hooks if a user command sources an rc file or resets them.
 
 pub mod handshake;
 pub mod osc;

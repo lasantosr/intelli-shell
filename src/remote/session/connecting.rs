@@ -83,7 +83,10 @@ impl RemoteSession<Connecting> {
         let disconnect_drain = self.timeouts.disconnect_drain;
         Self::drain_transport_bounded(&mut self.transport, auth_transcript, preauth_buf, disconnect_drain).await;
         let transcript_str = String::from_utf8_lossy(auth_transcript).to_string();
-        Some(self.build_handshake_error(&format!("Remote transport exited with {status}"), &transcript_str))
+        Some(
+            self.build_handshake_error(&format!("Remote transport exited with {status}"), &transcript_str)
+                .await,
+        )
     }
 
     /// Performs initial environment probe and metadata handshake on the remote host, transitioning to `Ready`
@@ -117,7 +120,9 @@ impl RemoteSession<Connecting> {
         match res {
             Ok(0) => {
                 let transcript_str = String::from_utf8_lossy(auth_transcript).to_string();
-                Err(self.build_handshake_error("Connection closed before authentication completed", &transcript_str))
+                Err(self
+                    .build_handshake_error("Connection closed before authentication completed", &transcript_str)
+                    .await)
             }
             Ok(n) => {
                 let bytes = &chunk[..n];
@@ -131,17 +136,17 @@ impl RemoteSession<Connecting> {
                 {
                     let _ = self.send_cpr_response().await;
                 }
-                if !self.transport.poll_auth_ready() {
+                if !self.transport.poll_auth_ready().await {
                     self.terminal.write_output(bytes).await;
                     if !self.terminal.is_interactive()
                         && let Some(reason) = self.transport.interactive_confirmation_required(auth_transcript)
                     {
                         let _ = self.transport.send_interrupt().await;
                         let transcript_str = String::from_utf8_lossy(auth_transcript).to_string();
-                        return Err(self.build_handshake_error(reason, &transcript_str));
+                        return Err(self.build_handshake_error(reason, &transcript_str).await);
                     }
                 }
-                Ok(self.transport.poll_auth_ready())
+                Ok(self.transport.poll_auth_ready().await)
             }
             Err(err) => Err(err),
         }
@@ -167,7 +172,7 @@ impl RemoteSession<Connecting> {
         auth_transcript: &mut Vec<u8>,
         preauth_buf: &mut [u8],
     ) -> crate::errors::Result<bool> {
-        if self.transport.poll_auth_ready() {
+        if self.transport.poll_auth_ready().await {
             return Ok(true);
         }
         if let Some(err) = self.check_premature_exit(auth_transcript, preauth_buf).await {
@@ -177,12 +182,12 @@ impl RemoteSession<Connecting> {
     }
 
     pub(crate) async fn await_preauth_readiness(&mut self) -> crate::errors::Result<()> {
-        if self.transport.poll_auth_ready() {
+        if self.transport.poll_auth_ready().await {
             return Ok(());
         }
 
         let is_terminal = self.terminal.is_interactive();
-        let mut raw_guard = self.terminal.enter_raw();
+        let mut raw_guard = self.terminal.enter_raw()?;
         let mut check_interval = tokio::time::interval(Duration::from_millis(25));
         check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -229,7 +234,9 @@ impl RemoteSession<Connecting> {
             Ok(Err(err)) => Err(err),
             Err(_) => {
                 let transcript_str = String::from_utf8_lossy(&auth_transcript).to_string();
-                Err(self.build_handshake_error("Authentication timed out", &transcript_str))
+                Err(self
+                    .build_handshake_error("Authentication timed out", &transcript_str)
+                    .await)
             }
         }
     }
@@ -237,7 +244,7 @@ impl RemoteSession<Connecting> {
     async fn send_or_handshake_err(&mut self, bytes: &[u8], what: &str) -> crate::errors::Result<()> {
         if let Err(err) = self.transport.send(bytes).await {
             let reason = format!("Failed to send {what}: {err:?}");
-            return Err(self.build_handshake_error(&reason, ""));
+            return Err(self.build_handshake_error(&reason, "").await);
         }
         Ok(())
     }
@@ -366,17 +373,17 @@ impl RemoteSession<Connecting> {
         match handshake_res {
             Ok(Ok(())) => {}
             Ok(Err(AppError::UserFacing(UserFacingError::RemoteSessionFailed(reason)))) => {
-                return Err(self.build_handshake_error(&reason, &transcript_str));
+                return Err(self.build_handshake_error(&reason, &transcript_str).await);
             }
             Ok(Err(err)) => return Err(err),
             Err(_) => {
-                return Err(self.build_handshake_error("handshake timed out", &transcript_str));
+                return Err(self.build_handshake_error("handshake timed out", &transcript_str).await);
             }
         }
 
         match probe_state.parser.finish() {
             Ok(p) => Ok(p),
-            Err(reason) => Err(self.build_handshake_error(reason, &transcript_str)),
+            Err(reason) => Err(self.build_handshake_error(reason, &transcript_str).await),
         }
     }
 
@@ -413,11 +420,11 @@ impl RemoteSession<Connecting> {
         if filtered.is_empty() { None } else { Some(filtered) }
     }
 
-    pub(crate) fn build_handshake_error(&mut self, reason: &str, transcript: &str) -> AppError {
+    pub(crate) async fn build_handshake_error(&mut self, reason: &str, transcript: &str) -> AppError {
         let filtered = self.filter_handshake_transcript(transcript);
         format_handshake_error(HandshakeErrorInfo {
             exit_status: self.transport.try_wait(),
-            connection_established: self.transport.is_connection_established(),
+            connection_established: self.transport.is_connection_established().await,
             destination: self.context.destination(),
             filtered_transcript: filtered.as_deref(),
             reason,
@@ -576,7 +583,7 @@ mod tests {
             .cwd("/app/root")
             .build();
         let mut mock_transport = ScriptedTransport::canned(canned);
-        assert!(mock_transport.poll_auth_ready());
+        assert!(mock_transport.poll_auth_ready().await);
 
         let session = RemoteSession::try_from_transport(Box::new(mock_transport), "testuser@testhost:22").unwrap();
         let ready_session = session.handshake().await.unwrap();
@@ -600,7 +607,7 @@ mod tests {
         mock_transport.auth_ready = true;
         let mut session = RemoteSession::from_transport(Box::new(mock_transport), RemoteContext::mock("user@host:22"));
 
-        let err = session.build_handshake_error("probe rejected", "");
+        let err = session.build_handshake_error("probe rejected", "").await;
         match err {
             AppError::UserFacing(UserFacingError::RemoteSessionFailed(msg)) => {
                 assert!(

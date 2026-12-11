@@ -19,7 +19,7 @@ impl Process for VariableReplaceProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
-        let command = self.command.resolve(!service.is_remote())?;
+        let command = self.command.resolve(!service.is_remote()).await?;
         match service.replace_command_variables(command, self.values, self.use_env) {
             Ok(command) => Ok(ProcessOutput::success().stdout(&command).fileout(command)),
             Err(missing) => Ok(ProcessOutput::fail().stderr(format_error!(
@@ -40,7 +40,7 @@ impl InteractiveProcess for VariableReplaceProcess {
         inline: bool,
         cancellation_token: CancellationToken,
     ) -> Result<Box<dyn Component>> {
-        let command = self.command.resolve(!service.is_remote())?;
+        let command = self.command.resolve(!service.is_remote()).await?;
         let pending_trust = service.load_workspace_items(&config.trusted_paths, true).await?;
         let theme = config.theme.clone();
         let command = CommandTemplate::parse(command, true);

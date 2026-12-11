@@ -181,6 +181,19 @@ impl IntelliShellService {
             .await
     }
 
+    /// Reads a single line from stdin, rejecting remote sessions to avoid blocking or consuming REPL input.
+    async fn read_stdin_line(&self) -> Result<String> {
+        if self.is_remote() {
+            return Err(UserFacingError::StdinUnsupported.into());
+        }
+        let mut buffer = String::new();
+        BufReader::new(tokio::io::stdin())
+            .read_line(&mut buffer)
+            .await
+            .map_err(|err| AppError::Unexpected(Report::from(err)))?;
+        Ok(buffer.trim_end_matches(['\r', '\n']).to_string())
+    }
+
     #[instrument(skip_all)]
     async fn get_http_items(
         &self,
@@ -194,9 +207,7 @@ impl IntelliShellService {
     ) -> Result<ImportExportStream> {
         // If the URL is the stdin placeholder, read a line from it
         if url == "-" {
-            let mut buffer = String::new();
-            std::io::stdin().read_line(&mut buffer)?;
-            url = buffer.trim_end_matches("\n").to_string();
+            url = self.read_stdin_line().await?;
             tracing::debug!("Read url from stdin: {url}");
         }
 
@@ -310,9 +321,7 @@ impl IntelliShellService {
     ) -> Result<ImportExportStream> {
         // If the gist is the stdin placeholder, read a line from it
         if gist == "-" {
-            let mut buffer = String::new();
-            std::io::stdin().read_line(&mut buffer)?;
-            gist = buffer.trim_end_matches("\n").to_string();
+            gist = self.read_stdin_line().await?;
             tracing::debug!("Read gist from stdin: {gist}");
         }
 

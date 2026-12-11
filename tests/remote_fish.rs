@@ -15,7 +15,7 @@ async fn fish_resize_prompt_repaint_does_not_break_next_execute() -> color_eyre:
         session.resize(100, 30).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-        let res = session.execute("echo after_resize").await.unwrap();
+        let res = session.execute("echo after_\"\"resize").await.unwrap();
         assert_eq!(res.status, 0);
         assert!(
             res.output.contains("after_resize"),

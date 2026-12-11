@@ -32,7 +32,12 @@ pub(crate) struct SshSessionPaths {
     pub ready_flag_path: PathBuf,
 }
 
-pub(crate) fn create_secure_session_paths() -> crate::errors::Result<SshSessionPaths> {
+#[cfg(unix)]
+async fn is_dir_async(path: &Path) -> bool {
+    tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir())
+}
+
+pub(crate) async fn create_secure_session_paths() -> crate::errors::Result<SshSessionPaths> {
     let rand_id = uuid::Uuid::new_v4().simple().to_string();
     let dir_name = format!("is-{}", &rand_id[..16]);
 
@@ -40,7 +45,7 @@ pub(crate) fn create_secure_session_paths() -> crate::errors::Result<SshSessionP
     let base_dir = {
         if let Some(xdg) = env::var_os("XDG_RUNTIME_DIR") {
             let xdg_path = PathBuf::from(xdg);
-            if xdg_path.is_dir() && xdg_path.as_os_str().len() <= MAX_SAFE_SOCKET_BASE_DIR_LEN {
+            if is_dir_async(&xdg_path).await && xdg_path.as_os_str().len() <= MAX_SAFE_SOCKET_BASE_DIR_LEN {
                 xdg_path
             } else {
                 determine_control_socket_dir_unix(&env::temp_dir())
@@ -57,10 +62,9 @@ pub(crate) fn create_secure_session_paths() -> crate::errors::Result<SshSessionP
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = std::fs::DirBuilder::new();
+        let mut builder = tokio::fs::DirBuilder::new();
         builder.mode(0o700);
-        builder.create(&control_dir).map_err(|e| {
+        builder.create(&control_dir).await.map_err(|e| {
             session_err(format!(
                 "Failed to create secure SSH control directory {}: {e}",
                 control_dir.display()
@@ -70,7 +74,7 @@ pub(crate) fn create_secure_session_paths() -> crate::errors::Result<SshSessionP
 
     #[cfg(not(unix))]
     {
-        std::fs::create_dir_all(&control_dir).map_err(|e| {
+        tokio::fs::create_dir_all(&control_dir).await.map_err(|e| {
             session_err(format!(
                 "Failed to create SSH control directory {}: {e}",
                 control_dir.display()
@@ -116,9 +120,9 @@ pub(crate) fn format_local_command_barrier_windows(ready_flag_path: &Path) -> St
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_create_secure_session_paths() {
-        let paths = create_secure_session_paths().expect("Must create secure paths");
+    #[tokio::test]
+    async fn test_create_secure_session_paths() {
+        let paths = create_secure_session_paths().await.expect("Must create secure paths");
         assert!(paths.control_dir.is_dir());
         assert!(paths.control_socket_path.starts_with(&paths.control_dir));
         assert!(paths.ready_flag_path.starts_with(&paths.control_dir));
@@ -149,6 +153,7 @@ mod tests {
         assert_eq!(resolved, short_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_determine_control_socket_dir_unix_long_path_fallback() {
         let deeply_nested = Path::new(
@@ -159,6 +164,7 @@ mod tests {
         assert_eq!(resolved, Path::new("/tmp"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_determine_control_socket_dir_unix_accounts_for_openssh_temp_suffix() {
         // OpenSSH muxserver_listen() binds "<ControlPath>.<16 chars>" (+17 bytes) before rename().

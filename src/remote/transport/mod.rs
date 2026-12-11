@@ -118,7 +118,7 @@ pub trait RemoteTransport: Send + Sync {
     /// Transports requiring an asynchronous pre-authentication negotiation or out-of-band readiness signaling
     /// override this method to report when the interactive stream is ready for handshake exchange.
     /// Default implementation returns `true` (immediately ready).
-    fn poll_auth_ready(&mut self) -> bool {
+    async fn poll_auth_ready(&mut self) -> bool {
         true
     }
 
@@ -128,7 +128,7 @@ pub trait RemoteTransport: Send + Sync {
     /// (e.g. host unreachable, port closed, bad transport credentials) and shell initialization failures
     /// (where the transport connected but the remote shell was unresponsive or incompatible).
     /// Default implementation returns `true`.
-    fn is_connection_established(&self) -> bool {
+    async fn is_connection_established(&self) -> bool {
         true
     }
 

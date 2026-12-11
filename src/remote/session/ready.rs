@@ -483,7 +483,14 @@ impl RemoteSession<Ready> {
     pub(crate) async fn drain_after_interrupt(&mut self) {
         let grace = self.timeouts.interrupt_drain;
         let mut decoder = Osc133Decoder::with_nonce(&self.nonce);
-        let _ = tokio::time::timeout(grace, self.pump_until_done(&mut decoder, &mut |_| {})).await;
+        match tokio::time::timeout(grace, self.pump_until_done(&mut decoder, &mut |_| {})).await {
+            Ok(Ok(_)) => {
+                self.pending_stale_done = false;
+            }
+            Ok(Err(_)) | Err(_) => {
+                self.pending_stale_done = true;
+            }
+        }
         self.transport.drain_pending_output();
     }
 
@@ -557,8 +564,18 @@ impl RemoteSession<Ready> {
             let _ = self.resize(cols, rows);
         }
 
-        let raw_guard = self.terminal.enter_raw();
+        let raw_guard = self.terminal.enter_raw()?;
         self.transport.drain_pending_output();
+        if self.pending_stale_done {
+            let mut decoder = Osc133Decoder::with_nonce(&self.nonce);
+            let _ = tokio::time::timeout(
+                self.timeouts.interrupt_drain,
+                self.pump_until_done(&mut decoder, &mut |_| {}),
+            )
+            .await;
+            self.pending_stale_done = false;
+            self.transport.drain_pending_output();
+        }
 
         let cmd_formatted = self.remote_shell().format_command(command);
         self.transport.send(cmd_formatted.as_bytes()).await?;

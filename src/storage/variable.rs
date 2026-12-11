@@ -64,6 +64,8 @@ impl SqliteStorage {
         let in_placeholders = in_placeholders.join(",");
 
         // Construct the SQL query
+        let ascendant_sql = super::queries::path_is_ancestor_sql("u.path", "?9");
+        let descendant_sql = super::queries::path_is_ancestor_sql("?9", "u.path");
         let query = format!(
             r#"WITH
             -- Pre-calculate the total number of variables in the query context
@@ -83,19 +85,9 @@ impl SqliteStorage {
                         -- Exact path match
                         WHEN u.path = ?9 THEN ?1
                         -- Ascendant path match (parent)
-                        WHEN length(u.path) > 0
-                            AND substr(?9, 1, length(u.path)) = u.path
-                            AND (
-                                substr(u.path, -1) IN ('/', '\')
-                                OR substr(?9, length(u.path) + 1, 1) IN ('/', '\')
-                            ) THEN ?2
+                        WHEN {ascendant_sql} THEN ?2
                         -- Descendant path match (child)
-                        WHEN length(?9) > 0
-                            AND substr(u.path, 1, length(?9)) = ?9
-                            AND (
-                                substr(?9, -1) IN ('/', '\')
-                                OR substr(u.path, length(?9) + 1, 1) IN ('/', '\')
-                            ) THEN ?3
+                        WHEN {descendant_sql} THEN ?3
                         -- Other/unrelated path
                         ELSE ?4
                     END AS path_relevance,
@@ -203,10 +195,19 @@ impl SqliteStorage {
         self.client
             .conn_mut(move |conn| {
                 let query = r#"UPDATE variable_value 
-                    SET value = ?1, scope = ?2
-                    WHERE id = ?3"#;
+                    SET flat_root_cmd = ?1, flat_variable = ?2, value = ?3, scope = ?4
+                    WHERE id = ?5"#;
                 tracing::trace!("Updating a variable value:\n{query}");
-                let res = conn.execute(query, (&value.value, &storage_key, &value_id));
+                let res = conn.execute(
+                    query,
+                    (
+                        &value.flat_root_cmd,
+                        &value.flat_variable,
+                        &value.value,
+                        &storage_key,
+                        &value_id,
+                    ),
+                );
                 match res {
                     Ok(0) => Err(eyre!("Variable value not found: {value_id}").into()),
                     Ok(_) => Ok(value),

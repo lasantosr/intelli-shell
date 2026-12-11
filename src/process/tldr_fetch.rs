@@ -1,10 +1,5 @@
-use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader},
-    time::Duration,
-};
+use std::{collections::HashMap, time::Duration};
 
-use color_eyre::eyre::Context;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -27,8 +22,8 @@ impl Process for TldrFetchProcess {
     ) -> Result<ProcessOutput> {
         let mut commands = self.commands;
         if let Some(filter_commands) = self.filter_commands {
-            let content = match filter_commands.into_reader(!service.is_remote()) {
-                Ok(reader) => reader,
+            let content = match filter_commands.contents(!service.is_remote()).await {
+                Ok(content) => content,
                 Err(AppError::Unexpected(report)) => {
                     return Err(AppError::Unexpected(
                         report.wrap_err("Couldn't read filter commands file"),
@@ -36,9 +31,7 @@ impl Process for TldrFetchProcess {
                 }
                 Err(err) => return Err(err),
             };
-            let reader = BufReader::new(content);
-            for line in reader.lines() {
-                let line = line.wrap_err("Failed to read line from filter commands")?;
+            for line in content.lines() {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() && !trimmed.starts_with("#") && !trimmed.starts_with("//") {
                     commands.push(trimmed.to_string());

@@ -619,7 +619,9 @@ pub fn should_use_color(stream_is_tty: bool) -> bool {
 /// Opens the specified configuration file path in the user's default text editor,
 /// creating any missing parent directories if necessary.
 pub fn open_config_in_editor(config_path: &Path) -> Result<(), AppError> {
-    if let Some(parent) = config_path.parent() {
+    if let Some(parent) = config_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)
             .wrap_err_with(|| format!("Failed to create config directory: {}", parent.display()))
             .map_err(AppError::Unexpected)?;

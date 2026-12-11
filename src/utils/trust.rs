@@ -136,6 +136,57 @@ pub fn format_remote_workspace_key(scope_key: &str, remote_dir: &str) -> String 
     }
 }
 
+/// Lexically normalizes `.` and `..` segments in a forward-slash remote path, preserving
+/// Windows drive prefixes (`C:/`) and UNC prefixes (`//server/share`).
+///
+/// When `strip_intellishell` is `true`, a trailing `.intellishell` segment is removed.
+fn normalize_remote_path_lexically(combined: &str, strip_intellishell: bool, is_unc: bool) -> String {
+    let bytes = combined.as_bytes();
+    let drive_prefix = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(&combined[..2])
+    } else {
+        None
+    };
+    let is_unc = drive_prefix.is_none() && is_unc;
+    let is_unix_abs = drive_prefix.is_none() && !is_unc && combined.starts_with('/');
+    let tail = if let Some(prefix) = drive_prefix {
+        combined[prefix.len()..].trim_start_matches('/')
+    } else {
+        combined
+    };
+
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in tail.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+
+    if strip_intellishell && stack.last().copied() == Some(".intellishell") {
+        stack.pop();
+    }
+
+    if let Some(prefix) = drive_prefix {
+        if stack.is_empty() {
+            format!("{prefix}/")
+        } else {
+            format!("{prefix}/{}", stack.join("/"))
+        }
+    } else if is_unc {
+        format!("//{}", stack.join("/"))
+    } else if is_unix_abs {
+        format!("/{}", stack.join("/"))
+    } else if stack.is_empty() {
+        ".".to_string()
+    } else {
+        stack.join("/")
+    }
+}
+
 /// Parses an explicit remote `<scheme>://<authority>/<remote_path>` argument (e.g. `ssh://...`) into
 /// `(scope, remote_dir, canonical_key)`.
 ///
@@ -163,32 +214,26 @@ pub fn parse_remote_workspace_key(raw: &str) -> Result<(TargetScope, String, Str
         }
     };
 
-    let mut dir = normalize_remote_dir(&raw_dir);
-    if dir == "/.intellishell" {
-        dir = "/".to_string();
-    } else if let Some(parent) = dir.strip_suffix("/.intellishell") {
-        dir = normalize_remote_dir(parent);
-    }
-
+    let is_unc = path_part.starts_with(r"\\");
+    let dir = normalize_remote_dir(&normalize_remote_path_lexically(&raw_dir, true, is_unc));
     let key = format_remote_workspace_key(&scope_key, &dir);
     Ok((scope, dir, key))
 }
 
 /// Resolves a user-provided remote path (possibly relative, `~`-prefixed, or pointing to `.intellishell`)
 /// against `remote_cwd` and optional `remote_home`.
-pub fn resolve_remote_dir_from_input(raw: &str, remote_cwd: &str, remote_home: Option<&str>) -> String {
+pub fn resolve_remote_dir_from_input(raw: &str, remote_cwd: &str, remote_home: Option<&str>) -> Result<String> {
     let trimmed = raw.trim();
+    let is_unc = trimmed.starts_with(r"\\");
     let replaced = trimmed.replace('\\', "/");
 
     let combined = if replaced == "~" {
-        remote_home.map(normalize_remote_dir).unwrap_or_else(|| "~".to_string())
+        let home = remote_home.ok_or_else(|| UserFacingError::TrustInvalidPath(trimmed.to_string()))?;
+        normalize_remote_dir(home)
     } else if let Some(sub) = replaced.strip_prefix("~/") {
-        if let Some(home) = remote_home {
-            let norm_home = normalize_remote_dir(home);
-            format!("{}/{}", norm_home.trim_end_matches('/'), sub)
-        } else {
-            replaced
-        }
+        let home = remote_home.ok_or_else(|| UserFacingError::TrustInvalidPath(trimmed.to_string()))?;
+        let norm_home = normalize_remote_dir(home);
+        format!("{}/{}", norm_home.trim_end_matches('/'), sub)
     } else {
         let bytes = replaced.as_bytes();
         let is_win_abs =
@@ -205,48 +250,7 @@ pub fn resolve_remote_dir_from_input(raw: &str, remote_cwd: &str, remote_home: O
         }
     };
 
-    // Lexical normalization of `.` and `..`
-    let bytes = combined.as_bytes();
-    let drive_prefix = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        Some(&combined[..2])
-    } else {
-        None
-    };
-    let is_unix_abs = drive_prefix.is_none() && combined.starts_with('/');
-    let tail = if let Some(prefix) = drive_prefix {
-        combined[prefix.len()..].trim_start_matches('/')
-    } else {
-        combined.as_str()
-    };
-
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in tail.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
-            }
-            other => stack.push(other),
-        }
-    }
-
-    if stack.last().copied() == Some(".intellishell") {
-        stack.pop();
-    }
-
-    if let Some(prefix) = drive_prefix {
-        if stack.is_empty() {
-            format!("{prefix}/")
-        } else {
-            format!("{prefix}/{}", stack.join("/"))
-        }
-    } else if is_unix_abs {
-        format!("/{}", stack.join("/"))
-    } else if stack.is_empty() {
-        ".".to_string()
-    } else {
-        stack.join("/")
-    }
+    Ok(normalize_remote_path_lexically(&combined, true, is_unc))
 }
 
 /// Returns `true` if `remote_dir` is an implicitly trusted global location on the remote host
@@ -820,20 +824,41 @@ mod tests {
     #[test]
     fn test_resolve_remote_dir_from_input() {
         assert_eq!(
-            resolve_remote_dir_from_input(".", "/app/sub", Some("/home/alice")),
+            resolve_remote_dir_from_input(".", "/app/sub", Some("/home/alice")).unwrap(),
             "/app/sub"
         );
         assert_eq!(
-            resolve_remote_dir_from_input("../repo/.intellishell", "/app/sub", Some("/home/alice")),
+            resolve_remote_dir_from_input("../repo/.intellishell", "/app/sub", Some("/home/alice")).unwrap(),
             "/app/repo"
         );
         assert_eq!(
-            resolve_remote_dir_from_input("~/repos/app", "/app/sub", Some("/home/alice")),
+            resolve_remote_dir_from_input("~/repos/app", "/app/sub", Some("/home/alice")).unwrap(),
             "/home/alice/repos/app"
         );
         assert_eq!(
-            resolve_remote_dir_from_input(r"C:\work\api\.intellishell", r"C:\other", None),
+            resolve_remote_dir_from_input(r"C:\work\api\.intellishell", r"C:\other", None).unwrap(),
             "C:/work/api"
         );
+        assert_eq!(
+            resolve_remote_dir_from_input(r"\\server\share\repo", "/app", None).unwrap(),
+            "//server/share/repo"
+        );
+        assert_eq!(
+            resolve_remote_dir_from_input("///etc/passwd", "/app", None).unwrap(),
+            "/etc/passwd"
+        );
+        assert!(resolve_remote_dir_from_input("~", "/app", None).is_err());
+        assert!(resolve_remote_dir_from_input("~/repos", "/app", None).is_err());
+    }
+
+    #[test]
+    fn test_parse_remote_workspace_key_normalizes_dot_segments() {
+        let (_, dir, key) = parse_remote_workspace_key("ssh://user@host/opt/app/../untrusted/x").unwrap();
+        assert_eq!(dir, "/opt/untrusted/x");
+        assert_eq!(key, "ssh://user@host/opt/untrusted/x");
+
+        let (_, dir2, key2) = parse_remote_workspace_key("ssh://user@host//etc/passwd").unwrap();
+        assert_eq!(dir2, "/etc/passwd");
+        assert_eq!(key2, "ssh://user@host/etc/passwd");
     }
 }

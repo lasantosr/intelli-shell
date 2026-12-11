@@ -989,14 +989,23 @@ fn query_commands_auto(
     }
 }
 
-/// Builds a SQLite expression that checks whether `parent` is a strict path ancestor of `child`
+/// Builds a SQLite expression string checking whether `parent` is a strict path ancestor of `child`
 /// for both Unix (`/`) and Windows (`\`) paths (assuming `parent != child`).
 ///
 /// Uses `length`/`substr` instead of `LIKE` so path characters like `%` and `_` are matched
 /// literally, and handles root paths (`/` and `C:\`) that already end with a separator.
+pub(super) fn path_is_ancestor_sql(parent: &str, child: &str) -> String {
+    format!(
+        "(length({parent}) > 0 AND substr({child}, 1, length({parent})) = {parent} AND (substr({parent}, -1) IN ('/', \
+         '\\') OR substr({child}, length({parent}) + 1, 1) IN ('/', '\\')))"
+    )
+}
+
+/// Builds a SQLite expression that checks whether `parent` is a strict path ancestor of `child`
+/// for both Unix (`/`) and Windows (`\`) paths (assuming `parent != child`).
 fn path_is_ancestor_expr(parent: Expr, child: Expr) -> Expr {
     Expr::cust_with_exprs(
-        r"(length(?) > 0 AND substr(?, 1, length(?)) = ? AND (substr(?, -1) IN ('/', '\') OR substr(?, length(?) + 1, 1) IN ('/', '\')))",
+        path_is_ancestor_sql("?", "?"),
         vec![
             parent.clone(),
             child.clone(),

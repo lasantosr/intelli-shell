@@ -10,7 +10,7 @@ impl Process for QueryProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
-        let sql = self.sql.contents(!service.is_remote())?;
+        let sql = self.sql.contents(!service.is_remote()).await?;
         service.load_workspace_items(&config.trusted_paths, false).await?;
         let output = service.query(sql).await?;
         Ok(ProcessOutput::success().stdout(output))

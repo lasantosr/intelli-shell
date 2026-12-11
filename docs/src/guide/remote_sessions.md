@@ -107,7 +107,7 @@ intelli-shell ssh user@remote-host.example.com
 intelli-shell ssh -p 2222 -i ~/.ssh/id_ed25519 -s ash user@alpine-server
 
 # Pass additional options directly to the underlying OpenSSH client
-intelli-shell ssh user@remote-host -- -v -o StrictHostKeyChecking=no
+intelli-shell ssh user@remote-host -- -v -o StrictHostKeyChecking=accept-new
 ```
 
 > 💡 **Tip: Set up an `issh` alias**: For daily ergonomics, many users define a shell alias in their `.bashrc`,

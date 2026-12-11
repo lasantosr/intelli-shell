@@ -831,15 +831,15 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn test_lazy_maybe_stdin_parsing_is_non_blocking() -> Result<()> {
+    #[tokio::test]
+    async fn test_lazy_maybe_stdin_parsing_is_non_blocking() -> Result<()> {
         assert_eq!("-".parse::<LazyMaybeStdin>()?, LazyMaybeStdin::Stdin);
         assert!(LazyMaybeStdin::Stdin.is_stdin());
 
         let inline = "echo {{msg}}".parse::<LazyMaybeStdin>()?;
         assert_eq!(inline, LazyMaybeStdin::Inline("echo {{msg}}".to_string()));
         assert!(!inline.is_stdin());
-        assert_eq!(inline.resolve(true).unwrap(), "echo {{msg}}");
+        assert_eq!(inline.resolve(true).await.unwrap(), "echo {{msg}}");
 
         // Parsing `replace` with default or explicit `-` must not read stdin
         let cli_default = Cli::try_parse_from(["intelli-shell", "replace"])?;

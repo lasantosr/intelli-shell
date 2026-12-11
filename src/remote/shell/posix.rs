@@ -8,17 +8,17 @@ pub(super) fn precheck_command(shell: &RemoteShell) -> Option<String> {
             " setopt HIST_IGNORE_SPACE 2>/dev/null; [ -n \"$BASH_VERSION\" ] && { [ -o history ] 2>/dev/null && case \
              \"$(HISTTIMEFORMAT= history 1 2>/dev/null)\" in *__POSIX_*) history -d -1 2>/dev/null;; esac; \
              HISTCONTROL=\"${HISTCONTROL:+$HISTCONTROL:}ignorespace\"; set +o history 2>/dev/null; }; [ -n \
-             \"$BASH_VERSION\" ] && [ $((1+1)) -eq 2 ] && echo __POSIX_''OK__\n"
+             \"$BASH_VERSION\" ] && [ $((1+1)) -eq 2 ] && { echo; echo __POSIX_''OK__; }\n"
                 .to_string(),
         ),
         RemoteShell::Zsh => Some(
-            " setopt HIST_IGNORE_SPACE 2>/dev/null; [ -n \"$ZSH_VERSION\" ] && [ $((1+1)) -eq 2 ] && echo \
-             __POSIX_''OK__\n"
+            " setopt HIST_IGNORE_SPACE 2>/dev/null; [ -n \"$ZSH_VERSION\" ] && [ $((1+1)) -eq 2 ] && { echo; echo \
+             __POSIX_''OK__; }\n"
                 .to_string(),
         ),
-        RemoteShell::KnownPosix(_) => {
-            Some(" x=\"123\"; [ $((1+1)) -eq 2 ] && [ \"${#x}\" -eq 3 ] && echo __POSIX_''OK__\n".to_string())
-        }
+        RemoteShell::KnownPosix(_) => Some(
+            " x=\"123\"; [ $((1+1)) -eq 2 ] && [ \"${#x}\" -eq 3 ] && { echo; echo __POSIX_''OK__; }\n".to_string(),
+        ),
         RemoteShell::Unknown(_) => Some(
             " echo __PROBE_''START__; echo \"BASH:$BASH_VERSION\"; echo \"ZSH:$ZSH_VERSION\"; echo \
              \"FISH:$FISH_VERSION\"; echo \"PS:$PSVersionTable\"; echo __POSIX_''OK__\n"
@@ -67,10 +67,11 @@ pub(super) fn handshake_init_command(shell: &RemoteShell, start_sentinel: &str, 
             "[ -n \"$BASH_VERSION\" ] && echo \"bash\" || {{ [ -n \"$ZSH_VERSION\" ] && echo \"zsh\"; }} || basename \
              -- \"$0\" 2>/dev/null || echo \"{name}\""
         ),
-        RemoteShell::Unknown(_) => "[ -n \"$BASH_VERSION\" ] && echo \"bash\" || { [ -n \"$ZSH_VERSION\" ] && echo \
-                                    \"zsh\"; } || basename -- \"$0\" 2>/dev/null || echo \"$0\""
-            .to_string(),
-        _ => unreachable!(),
+        RemoteShell::Unknown(_) | RemoteShell::Fish | RemoteShell::PowerShellCore | RemoteShell::WindowsPowerShell => {
+            "[ -n \"$BASH_VERSION\" ] && echo \"bash\" || { [ -n \"$ZSH_VERSION\" ] && echo \"zsh\"; } || basename -- \
+             \"$0\" 2>/dev/null || echo \"$0\""
+                .to_string()
+        }
     };
     format!(
         " echo \"{s1}\"\"{s2}\"; {user_cmd}; {host_cmd}; pwd; {shell_cmd} && printf '%s\\n' \"${{HOME:-}}\"; echo \
@@ -143,7 +144,11 @@ pub(super) fn setup_script_with_nonce(
                  2>/dev/null;\n"
             )
         }
-        RemoteShell::KnownPosix(_) | RemoteShell::Unknown(_) => {
+        RemoteShell::KnownPosix(_)
+        | RemoteShell::Unknown(_)
+        | RemoteShell::Fish
+        | RemoteShell::PowerShellCore
+        | RemoteShell::WindowsPowerShell => {
             let ext_snippets = compile_posix_telemetry_snippets(active_elements, nonce);
             let ps1_fn = format!(
                 "__intelli_shell_ps1() {{ __e=$?; stty -echo 2>/dev/null;{ext_snippets} printf \
@@ -154,7 +159,6 @@ pub(super) fn setup_script_with_nonce(
                  vi 2>/dev/null; {ps1_fn} PS1='$(__intelli_shell_ps1)'; PS2=\"\"; RPROMPT=\"\";\n"
             )
         }
-        _ => unreachable!(),
     }
 }
 
@@ -197,8 +201,9 @@ pub(super) fn wrap_for_remote_exec(shell: &RemoteShell, cmd: &str) -> String {
                 shell_words::quote(sh_name).into_owned()
             }
         }
-        RemoteShell::Unknown(_) => "sh".to_string(),
-        _ => unreachable!(),
+        RemoteShell::Unknown(_) | RemoteShell::Fish | RemoteShell::PowerShellCore | RemoteShell::WindowsPowerShell => {
+            "sh".to_string()
+        }
     };
     if !cmd.contains('\\') {
         format!("{bin} -c {}", shell_words::quote(cmd))

@@ -243,7 +243,7 @@ impl FromStr for SshDestination {
             s
         };
 
-        let (user, remainder) = match s.split_once('@') {
+        let (user, remainder) = match s.rsplit_once('@') {
             Some((u, rest)) => (Some(u.to_string()), rest),
             None => (None, s),
         };

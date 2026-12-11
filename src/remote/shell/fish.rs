@@ -3,7 +3,7 @@
 use super::valid_telemetry_elements;
 
 pub(super) fn precheck_command() -> Option<String> {
-    Some(" test -n \"$FISH_VERSION\" && echo __FISH_''OK__\n".to_string())
+    Some(" test -n \"$FISH_VERSION\" && begin; echo \"\"; echo __FISH_''OK__; end\n".to_string())
 }
 
 pub(super) fn handshake_setup_command(cols: u16, rows: u16) -> String {

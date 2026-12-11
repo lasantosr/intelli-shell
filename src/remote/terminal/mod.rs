@@ -19,6 +19,7 @@ use ::crossterm::{
 use async_trait::async_trait;
 
 pub use self::{crossterm::CrosstermTerminal, headless::HeadlessTerminal, vt::key_event_to_bytes};
+use crate::errors::Result;
 
 /// Narrow port decoupling remote session execution from host terminal I/O and process-level state.
 #[async_trait]
@@ -30,7 +31,7 @@ pub trait LocalTerminal: Send {
     fn size(&self) -> Option<(u16, u16)>;
 
     /// Enters terminal raw mode, returning an RAII guard that restores original terminal state on drop.
-    fn enter_raw(&mut self) -> RawModeGuard;
+    fn enter_raw(&mut self) -> Result<RawModeGuard>;
 
     /// Awaits the next terminal input event, pending indefinitely if no event is available or stream is closed.
     async fn next_event(&mut self) -> Option<Event>;
@@ -47,19 +48,27 @@ pub struct RawModeGuard {
 
 impl RawModeGuard {
     /// Creates a raw mode guard, optionally enabling raw mode immediately.
-    pub fn new(enable_now: bool) -> Self {
-        Self {
-            enabled: enable_now && enable_raw_mode().is_ok(),
-            cleanup: None,
+    pub fn new(enable_now: bool) -> Result<Self> {
+        if enable_now {
+            enable_raw_mode()
+                .map_err(|e| color_eyre::Report::from(e).wrap_err("Failed to enable terminal raw mode"))?;
         }
+        Ok(Self {
+            enabled: enable_now,
+            cleanup: None,
+        })
     }
 
     /// Creates a raw mode guard with an additional cleanup closure invoked when raw mode is disabled or dropped.
-    pub fn with_cleanup(enable_now: bool, cleanup: impl FnOnce() + Send + 'static) -> Self {
-        Self {
-            enabled: enable_now && enable_raw_mode().is_ok(),
-            cleanup: Some(Box::new(cleanup)),
+    pub fn with_cleanup(enable_now: bool, cleanup: impl FnOnce() + Send + 'static) -> Result<Self> {
+        if enable_now {
+            enable_raw_mode()
+                .map_err(|e| color_eyre::Report::from(e).wrap_err("Failed to enable terminal raw mode"))?;
         }
+        Ok(Self {
+            enabled: enable_now,
+            cleanup: Some(Box::new(cleanup)),
+        })
     }
 
     /// Returns `true` if raw mode was successfully enabled and has not yet been disabled.
@@ -96,7 +105,7 @@ mod tests {
 
     #[test]
     fn test_raw_mode_guard_lifecycle() {
-        let mut guard = RawModeGuard::new(false);
+        let mut guard = RawModeGuard::new(false).unwrap();
         assert!(!guard.enabled);
         guard.disable();
         assert!(!guard.enabled);
@@ -109,7 +118,8 @@ mod tests {
         {
             let mut guard = RawModeGuard::with_cleanup(false, move || {
                 cleaned_up_clone.store(true, Ordering::SeqCst);
-            });
+            })
+            .unwrap();
             guard.disable();
             assert!(cleaned_up.load(Ordering::SeqCst));
         }
@@ -122,7 +132,8 @@ mod tests {
         {
             let _guard = RawModeGuard::with_cleanup(false, move || {
                 cleaned_up_clone.store(true, Ordering::SeqCst);
-            });
+            })
+            .unwrap();
         }
         assert!(cleaned_up.load(Ordering::SeqCst));
     }

@@ -75,7 +75,10 @@ async fn test_zsh_suite() -> color_eyre::Result<()> {
         assert!(!result.output.contains("133;D"));
 
         // 5. Zsh with `setopt NO_UNSET` (`set -u`) and unset `precmd_functions`
-        std::fs::write(server.dir.path().join(".zshrc"), "setopt NO_UNSET\n")?;
+        std::fs::write(
+            server.dir.path().join(".zshrc"),
+            "setopt NO_UNSET\nunset precmd_functions\n",
+        )?;
         let mut nounset_session = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             server.connect_session(Some(&shell_path)),

@@ -16,6 +16,7 @@ use futures_util::Stream;
 use tokio::io::AsyncWriteExt;
 
 use super::{LocalTerminal, RawModeGuard};
+use crate::errors::Result;
 
 /// Future yielding the next crossterm event from the active event stream,
 /// or pending forever if no event stream is active.
@@ -39,11 +40,11 @@ impl Future for EventStreamNext {
             Poll::Ready(Some(Err(err))) => {
                 tracing::debug!("Terminal event stream error: {err}");
                 *lock = None;
-                Poll::Pending
+                Poll::Ready(None)
             }
             Poll::Ready(None) => {
                 *lock = None;
-                Poll::Pending
+                Poll::Ready(None)
             }
             Poll::Pending => Poll::Pending,
         }
@@ -81,20 +82,18 @@ impl LocalTerminal for CrosstermTerminal {
         crossterm::terminal::size().ok()
     }
 
-    fn enter_raw(&mut self) -> RawModeGuard {
+    fn enter_raw(&mut self) -> Result<RawModeGuard> {
         let stream_slot = self.active_stream.clone();
         let guard = RawModeGuard::with_cleanup(true, move || {
             if let Ok(mut lock) = stream_slot.lock() {
                 *lock = None;
             }
-        });
-        if guard.is_enabled() {
-            let stream = EventStream::new();
-            if let Ok(mut lock) = self.active_stream.lock() {
-                *lock = Some(stream);
-            }
+        })?;
+        let stream = EventStream::new();
+        if let Ok(mut lock) = self.active_stream.lock() {
+            *lock = Some(stream);
         }
-        guard
+        Ok(guard)
     }
 
     async fn next_event(&mut self) -> Option<Event> {
@@ -127,10 +126,9 @@ mod tests {
         assert!(terminal.active_stream.lock().unwrap().is_none());
 
         // Enter raw mode creates guard and instantiates stream when a TTY is available;
-        // in headless environments (e.g., CI runners), it cleanly stays a no-op without panicking.
-        {
-            let mut guard = terminal.enter_raw();
-            assert_eq!(terminal.active_stream.lock().unwrap().is_some(), guard.is_enabled());
+        // in headless environments (e.g., CI runners), `enable_raw_mode` returns an error.
+        if let Ok(mut guard) = terminal.enter_raw() {
+            assert!(terminal.active_stream.lock().unwrap().is_some());
             guard.disable();
             assert!(!guard.is_enabled());
             // Disabling guard drops active stream
@@ -138,9 +136,8 @@ mod tests {
         }
 
         // Dropping guard also drops active stream
-        {
-            let guard = terminal.enter_raw();
-            assert_eq!(terminal.active_stream.lock().unwrap().is_some(), guard.is_enabled());
+        if let Ok(_guard) = terminal.enter_raw() {
+            assert!(terminal.active_stream.lock().unwrap().is_some());
         }
         assert!(terminal.active_stream.lock().unwrap().is_none());
     }

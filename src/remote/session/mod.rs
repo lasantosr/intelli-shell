@@ -111,6 +111,7 @@ mod inner {
         pub(crate) telemetry: HashMap<String, String>,
         pub(crate) nonce: String,
         pub(crate) disconnected: bool,
+        pub(crate) pending_stale_done: bool,
         pub(crate) last_size: Option<(u16, u16)>,
         pub(crate) _state: std::marker::PhantomData<State>,
     }
@@ -126,6 +127,7 @@ mod inner {
                 telemetry: HashMap::new(),
                 nonce,
                 disconnected: false,
+                pending_stale_done: false,
                 last_size: None,
                 _state: std::marker::PhantomData,
             }
@@ -140,6 +142,7 @@ mod inner {
                 telemetry: self.telemetry,
                 nonce: self.nonce,
                 disconnected: self.disconnected,
+                pending_stale_done: self.pending_stale_done,
                 last_size: self.last_size,
                 _state: std::marker::PhantomData,
             }

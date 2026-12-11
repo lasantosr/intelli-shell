@@ -387,7 +387,9 @@ pub fn record_history(
         CommandOrigin::LocalSubcommand | CommandOrigin::HotkeyTui => {
             if !should_ignore_in_remote_history(cmd) {
                 let item = create_remote_history_item(cmd, ctx, invocation_cwd, Some(status as i64), Some(elapsed));
-                let _ = editor.history_mut().save(item);
+                if let Err(err) = editor.history_mut().save(item) {
+                    tracing::warn!("Failed to save remote history entry: {err}");
+                }
             }
             if origin == CommandOrigin::HotkeyTui {
                 editor.run_edit_commands(&[EditCommand::Clear]);

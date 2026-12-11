@@ -194,7 +194,7 @@ impl IntelliShellService {
             } else {
                 let scope_key = active_scope.as_storage_key();
                 let remote_dir = match path {
-                    Some(p) => resolve_remote_dir_from_input(&p.to_string_lossy(), rt.cwd(), rt.home()),
+                    Some(p) => resolve_remote_dir_from_input(&p.to_string_lossy(), rt.cwd(), rt.home())?,
                     None => normalize_remote_dir(rt.cwd()),
                 };
                 let key = format_remote_workspace_key(&scope_key, &remote_dir);

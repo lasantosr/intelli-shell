@@ -119,7 +119,8 @@ impl RemoteContext {
         Ok(Self::new(dest, executor))
     }
 
-    /// Constructs an offline `RemoteContext` with a `NoopRemoteExecutor` that cannot execute remote commands.
+    /// Constructs an offline `RemoteContext` with a `NoopRemoteExecutor` (which returns exit status 0 with empty
+    /// output).
     pub fn offline(destination: impl Into<SshDestination>) -> Self {
         Self::new(destination.into(), Arc::new(NoopRemoteExecutor))
     }

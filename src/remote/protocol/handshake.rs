@@ -80,11 +80,11 @@ impl HandshakeParser {
         }
 
         if let Some(token) = self.expected_token {
-            if token.matches(line) {
+            if token.matches_exact(line) {
                 self.verified_probe = true;
                 return false;
             }
-        } else if RemoteShell::is_any_probe_token(line) {
+        } else if RemoteShell::is_exact_probe_token(line) {
             self.verified_probe = true;
             return false;
         }
@@ -486,5 +486,20 @@ mod tests {
         assert!(!parser.feed_line("BASH:5.2.21(1)-release"));
         assert!(parser.is_probe_verified());
         assert_eq!(parser.detected_shell(), Some(RemoteShell::Bash));
+    }
+
+    #[test]
+    fn test_handshake_ignores_motd_containing_probe_token() {
+        let mut bash_parser = HandshakeParser::for_shell(&RemoteShell::Bash);
+        assert!(!bash_parser.feed_line("MOTD: ignore __POSIX_OK__ in banner"));
+        assert!(!bash_parser.is_probe_verified());
+        assert!(!bash_parser.feed_line("  __POSIX_OK__  "));
+        assert!(bash_parser.is_probe_verified());
+
+        let mut unknown_parser = HandshakeParser::for_shell(&RemoteShell::Unknown("sh".to_string()));
+        assert!(!unknown_parser.feed_line("Welcome banner mentioning __FISH_OK__"));
+        assert!(!unknown_parser.is_probe_verified());
+        assert!(!unknown_parser.feed_line("__POSIX_OK__"));
+        assert!(unknown_parser.is_probe_verified());
     }
 }

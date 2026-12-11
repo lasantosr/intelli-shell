@@ -2,12 +2,9 @@
 
 #[cfg(feature = "remote")]
 use std::collections::VecDeque;
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use async_trait::async_trait;
@@ -183,7 +180,7 @@ impl RemoteTransport for ScriptedTransport {
         self.output_queue.clear();
     }
 
-    fn poll_auth_ready(&mut self) -> bool {
+    async fn poll_auth_ready(&mut self) -> bool {
         self.auth_ready
     }
 }
@@ -195,7 +192,6 @@ type ExecutorHandler = Box<dyn Fn(&str) -> Result<CommandCapture> + Send + Sync>
 #[derive(Default)]
 pub struct RecordingExecutor {
     calls: Arc<Mutex<Vec<String>>>,
-    canned_responses: Arc<Mutex<HashMap<String, CommandCapture>>>,
     default_response: Arc<Mutex<Option<CommandCapture>>>,
     fail_next: Arc<AtomicBool>,
     fail_all: Arc<AtomicBool>,
@@ -223,7 +219,6 @@ impl RecordingExecutor {
     pub fn with_handler(handler: impl Fn(&str) -> Result<CommandCapture> + Send + Sync + 'static) -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
-            canned_responses: Arc::new(Mutex::new(HashMap::new())),
             default_response: Arc::new(Mutex::new(None)),
             fail_next: Arc::new(AtomicBool::new(false)),
             fail_all: Arc::new(AtomicBool::new(false)),
@@ -283,12 +278,6 @@ impl RemoteExecutor for RecordingExecutor {
 
         if let Some(handler) = &self.dynamic_handler {
             return handler(command);
-        }
-
-        if let Ok(guard) = self.canned_responses.lock()
-            && let Some(cap) = guard.get(command)
-        {
-            return Ok(cap.clone());
         }
 
         if let Ok(guard) = self.default_response.lock()
@@ -421,7 +410,7 @@ impl LocalTerminal for ScriptedTerminal {
         self.size
     }
 
-    fn enter_raw(&mut self) -> RawModeGuard {
+    fn enter_raw(&mut self) -> Result<RawModeGuard> {
         RawModeGuard::new(false)
     }
 

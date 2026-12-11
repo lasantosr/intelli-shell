@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use clap::{Args, FromArgMatches};
 use color_eyre::eyre::Context;
@@ -172,7 +172,7 @@ const ACTION_EXECUTED: &str = "EXECUTED\n";
 const ACTION_REPLACE: &str = "REPLACE\n";
 
 /// Formats and writes the shell integration file output protocol (`CLEAN`/`DIRTY` + `EXECUTE`/`EXECUTED`/`REPLACE`).
-pub fn write_file_output(output: &ProcessOutput, path_str: &str, skip_execution: bool) -> color_eyre::Result<()> {
+pub async fn write_file_output(output: &ProcessOutput, path_str: &str, skip_execution: bool) -> color_eyre::Result<()> {
     let mut file_content = String::new();
     match output {
         ProcessOutput::Execute { cmd } => {
@@ -203,9 +203,12 @@ pub fn write_file_output(output: &ProcessOutput, path_str: &str, skip_execution:
     if let Some(parent) = path_output.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent)
+        tokio::fs::create_dir_all(parent)
+            .await
             .wrap_err_with(|| format!("Failed to create parent directories for: {}", parent.display()))?;
     }
-    fs::write(path_output, content).wrap_err_with(|| format!("Failed to write to fileout path: {path_str}"))?;
+    tokio::fs::write(path_output, content)
+        .await
+        .wrap_err_with(|| format!("Failed to write to fileout path: {path_str}"))?;
     Ok(())
 }

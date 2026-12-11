@@ -91,7 +91,7 @@ impl LocalCommandDispatcher for AppLocalCommandDispatcher {
             self.workspace_cache.invalidate().await;
         }
         if let Some(ref path_str) = cli.file_output {
-            write_file_output(&output, path_str, cli.skip_execution)?;
+            write_file_output(&output, path_str, cli.skip_execution).await?;
         }
         Ok(Self::map_output(output, cli.skip_execution, cli.file_output.is_some()))
     }
@@ -106,9 +106,9 @@ impl LocalCommandDispatcher for AppLocalCommandDispatcher {
     ) -> Result<LocalCommandOutcome> {
         let Some(cli) = parse_hotkey_cli(action, user_buf, history) else {
             return Ok(LocalCommandOutcome::Output {
-                failed: false,
+                failed: true,
                 stdout: None,
-                stderr: None,
+                stderr: Some(format!("Failed to parse hotkey action: {action:?}")),
                 fileout: None,
             });
         };
@@ -238,8 +238,7 @@ fn build_hotkey_args(action: HotkeyAction, user_buf: &str, history: &[String]) -
                 (String::new(), String::new())
             };
             if !hist.is_empty() {
-                v.push("--history".to_string());
-                v.push(hist);
+                v.push(format!("--history={hist}"));
             }
             v.push("--".to_string());
             v.push(cmd);
@@ -278,12 +277,12 @@ mod tests {
         assert_eq!(args, vec!["intelli-shell", "search", "-i", "--", "-la"]);
         Cli::try_parse_from(&args).expect("Search with leading dash must parse");
 
-        let fix_args = build_hotkey_args(HotkeyAction::Fix, "", &["echo 1".into(), "ls -la".into()]);
+        let fix_args = build_hotkey_args(HotkeyAction::Fix, "", &["-echo 1".into(), "ls -la".into()]);
         assert_eq!(
             fix_args,
-            vec!["intelli-shell", "fix", "--history", "echo 1", "--", "ls -la"]
+            vec!["intelli-shell", "fix", "--history=-echo 1", "--", "ls -la"]
         );
-        Cli::try_parse_from(&fix_args).expect("Fix with leading dash must parse");
+        Cli::try_parse_from(&fix_args).expect("Fix with leading dash in history and command must parse");
     }
 
     #[tokio::test]
@@ -554,7 +553,9 @@ mod tests {
         // Verify --skip-execution prevents Execute outcome and writes EXECUTE to file_output
         let exec_out = ProcessOutput::execute("echo ran");
         let skipped_file = tmp.path().join("skipped_exec.txt");
-        write_file_output(&exec_out, &skipped_file.to_string_lossy(), true).unwrap();
+        write_file_output(&exec_out, &skipped_file.to_string_lossy(), true)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(&skipped_file).unwrap(),
             "CLEAN\nEXECUTE\necho ran"

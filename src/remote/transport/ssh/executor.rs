@@ -5,7 +5,10 @@ use color_eyre::eyre::Context;
 use tokio_util::sync::CancellationToken;
 
 use super::{SshConnectionSpec, args::build_multiplexed_ssh_args, session_err};
-use crate::remote::session::context::{CommandCapture, RemoteExecutor};
+use crate::{
+    errors::{AppError, Result, UserFacingError},
+    remote::session::context::{CommandCapture, RemoteExecutor},
+};
 
 /// Executor implementation for background multiplexed commands over SSH.
 #[derive(Clone, Debug)]
@@ -29,7 +32,7 @@ impl SshExecutor {
         &self,
         command: &str,
         cancellation_token: CancellationToken,
-    ) -> crate::errors::Result<(i32, String, String)> {
+    ) -> Result<(i32, String, String)> {
         let mut cmd = tokio::process::Command::new("ssh");
         cmd.stdin(std::process::Stdio::null());
         cmd.kill_on_drop(true);
@@ -58,13 +61,24 @@ impl SshExecutor {
 
 #[async_trait]
 impl RemoteExecutor for SshExecutor {
-    async fn execute_capture(
-        &self,
-        command: &str,
-        cancellation_token: CancellationToken,
-    ) -> crate::errors::Result<CommandCapture> {
+    async fn execute(&self, command: &str) -> Result<String> {
+        let (status, stdout, stderr) = self.run_with_status(command, CancellationToken::new()).await?;
+        if status == 0 {
+            if !stderr.is_empty() {
+                tracing::debug!("Remote multiplexed execute stderr on success (exit code 0): {stderr}");
+            }
+            Ok(stdout)
+        } else {
+            let output = combine_multiplexed_streams(stdout, stderr);
+            Err(AppError::UserFacing(UserFacingError::RemoteSessionFailed(format!(
+                "Remote command failed (exit code {status}): {output}"
+            ))))
+        }
+    }
+
+    async fn execute_capture(&self, command: &str, cancellation_token: CancellationToken) -> Result<CommandCapture> {
         let (status, stdout, stderr) = self.run_with_status(command, cancellation_token).await?;
-        let output = combine_multiplexed_streams(status, stdout, stderr);
+        let output = combine_multiplexed_streams(stdout, stderr);
         Ok(CommandCapture { status, output })
     }
 }
@@ -75,13 +89,8 @@ pub(crate) fn is_ssh_noise_line(line: &str) -> bool {
 }
 
 /// Merges stdout and stderr streams for multiplexed remote commands cleanly.
-pub(crate) fn combine_multiplexed_streams(code: i32, stdout: String, stderr: String) -> String {
-    if code == 0 {
-        if !stderr.is_empty() {
-            tracing::debug!("Remote multiplexed capture stderr on success (exit code 0): {stderr}");
-        }
-        stdout
-    } else if stdout.is_empty() {
+pub(crate) fn combine_multiplexed_streams(stdout: String, stderr: String) -> String {
+    if stdout.is_empty() {
         stderr
     } else if stderr.is_empty() {
         stdout
@@ -127,6 +136,10 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(stdout, "/home/user/project\n");
         assert_eq!(filtered_stderr, "Authorized uses only.");
+        assert_eq!(
+            combine_multiplexed_streams(stdout, filtered_stderr),
+            "/home/user/project\n\nAuthorized uses only."
+        );
     }
 
     #[test]
@@ -154,29 +167,29 @@ mod tests {
 
     #[test]
     fn test_combine_multiplexed_streams() {
-        // Success with empty stderr
+        // Empty stderr
         assert_eq!(
-            combine_multiplexed_streams(0, "output\n".to_string(), String::new()),
+            combine_multiplexed_streams("output\n".to_string(), String::new()),
             "output\n"
         );
-        // Success with debug stderr
+        // Non-empty stderr merges both streams
         assert_eq!(
-            combine_multiplexed_streams(0, "output\n".to_string(), "debug info".to_string()),
-            "output\n"
+            combine_multiplexed_streams("output\n".to_string(), "debug info".to_string()),
+            "output\n\ndebug info"
         );
-        // Failure with stdout only
+        // Stdout only
         assert_eq!(
-            combine_multiplexed_streams(1, "failure output".to_string(), String::new()),
+            combine_multiplexed_streams("failure output".to_string(), String::new()),
             "failure output"
         );
-        // Failure with stderr only
+        // Stderr only
         assert_eq!(
-            combine_multiplexed_streams(1, String::new(), "error msg".to_string()),
+            combine_multiplexed_streams(String::new(), "error msg".to_string()),
             "error msg"
         );
-        // Failure with both
+        // Both
         assert_eq!(
-            combine_multiplexed_streams(1, "part1".to_string(), "part2".to_string()),
+            combine_multiplexed_streams("part1".to_string(), "part2".to_string()),
             "part1\npart2"
         );
     }

@@ -22,7 +22,8 @@ intelli-shell trust allow [OPTIONS] [PATH]
 
   Trusts only the current normalized completions content hash instead of the whole folder. If the completions change later,
   interactive commands will prompt again and show a diff, while non-interactive commands will skip the newly untrusted
-  completions until you approve them.
+  completions until you approve them. Note: using `--file` with a remote `ssh://` URI is only supported inside a
+  matching active remote session.
 
 ## Examples
 

@@ -5,6 +5,8 @@
 //! to drive OpenSSH's passphrase callback mechanism. Running this in a separate OS process guarantees
 //! zero environment pollution or race conditions with other concurrent test suites.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::process::Command;

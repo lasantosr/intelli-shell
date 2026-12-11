@@ -221,7 +221,7 @@ async fn handle_output(
 ) -> Result<()> {
     // --- Shell Integration ---
     if let Some(path_str) = &file_output_path {
-        write_file_output(&output, path_str, skip_execution)?;
+        write_file_output(&output, path_str, skip_execution).await?;
     }
 
     // Handle the output based on its variant

@@ -4,9 +4,9 @@ use super::valid_telemetry_elements;
 
 pub(super) fn precheck_command(is_core: bool) -> Option<String> {
     if is_core {
-        Some("Write-Output ('__PWSH_' + 'OK__')\n".to_string())
+        Some("Write-Output \"\"; Write-Output ('__PWSH_' + 'OK__')\n".to_string())
     } else {
-        Some("Write-Output ('__POWERSHELL_' + 'OK__')\n".to_string())
+        Some("Write-Output \"\"; Write-Output ('__POWERSHELL_' + 'OK__')\n".to_string())
     }
 }
 

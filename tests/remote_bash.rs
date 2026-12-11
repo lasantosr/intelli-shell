@@ -14,13 +14,24 @@ async fn test_bash_suite() -> color_eyre::Result<()> {
         // 1. Parameterized standard shell suite
         run_standard_shell_suite(&server, &shell_path, &config).await?;
 
-        // 2. Ctrl+C cancellation and recovery
+        // 2. Ctrl+C cancellation and recovery on a running command
         let mut session = server.connect_session(Some(&shell_path)).await?;
-        session
-            .send_ctrl_c()
-            .await
-            .map_err(|err| color_eyre::eyre::eyre!("{err:?}"))?;
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            cancel_trigger.cancel();
+        });
+        let cancel_res = session
+            .execute_with(
+                "sleep 30",
+                intelli_shell::remote::ExecOptions::new().with_cancellation(cancel),
+            )
+            .await;
+        assert!(
+            cancel_res.is_err(),
+            "Expected sleep 30 to be cancelled by Ctrl+C, got: {cancel_res:?}"
+        );
 
         let result = session
             .execute("echo 'recovered_after_ctrl_c'")

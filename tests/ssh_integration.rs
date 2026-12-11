@@ -219,7 +219,7 @@ async fn test_ssh_handshake_probe_fallback_rejects_non_posix() -> color_eyre::Re
             "custom_disguised_shell"
         ));
 
-        // 2. But spawn must fail during handshake when fish rejects the POSIX probe syntax
+        // 2. But spawn must fail during handshake when the unresponsive shell fails the POSIX probe
         let spec = server.build_ssh_spec(Some(&disguised_shell_path.to_string_lossy()))?;
 
         let res = intelli_shell::remote::connect_ssh_session(&spec, &intelli_shell::config::Config::default()).await;

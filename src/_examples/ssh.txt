@@ -9,4 +9,4 @@ EXAMPLES:
     intelli-shell ssh example.com -l admin -s ash
 
     # Pass extra flags to ssh command line
-    intelli-shell ssh user@example.com -- -v -o StrictHostKeyChecking=no
+    intelli-shell ssh user@example.com -- -v -o StrictHostKeyChecking=accept-new
