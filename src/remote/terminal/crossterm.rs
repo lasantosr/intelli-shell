@@ -70,6 +70,20 @@ impl CrosstermTerminal {
             active_stream: Arc::new(Mutex::new(None)),
         }
     }
+
+    fn attach_stream(&self, enable_raw: bool) -> Result<RawModeGuard> {
+        let stream_slot = self.active_stream.clone();
+        let guard = RawModeGuard::with_cleanup(enable_raw, move || {
+            if let Ok(mut lock) = stream_slot.lock() {
+                *lock = None;
+            }
+        })?;
+        let stream = EventStream::new();
+        if let Ok(mut lock) = self.active_stream.lock() {
+            *lock = Some(stream);
+        }
+        Ok(guard)
+    }
 }
 
 #[async_trait]
@@ -83,17 +97,7 @@ impl LocalTerminal for CrosstermTerminal {
     }
 
     fn enter_raw(&mut self) -> Result<RawModeGuard> {
-        let stream_slot = self.active_stream.clone();
-        let guard = RawModeGuard::with_cleanup(true, move || {
-            if let Ok(mut lock) = stream_slot.lock() {
-                *lock = None;
-            }
-        })?;
-        let stream = EventStream::new();
-        if let Ok(mut lock) = self.active_stream.lock() {
-            *lock = Some(stream);
-        }
-        Ok(guard)
+        self.attach_stream(true)
     }
 
     async fn next_event(&mut self) -> Option<Event> {
@@ -116,7 +120,7 @@ mod tests {
 
     #[test]
     fn test_crossterm_terminal_properties_and_stream_lifecycle() {
-        let mut terminal = CrosstermTerminal::new();
+        let terminal = CrosstermTerminal::new();
         assert!(terminal.is_interactive());
 
         // Size query should not panic even in headless test environments
@@ -125,18 +129,18 @@ mod tests {
         // Before entering raw mode, no active stream
         assert!(terminal.active_stream.lock().unwrap().is_none());
 
-        // Enter raw mode creates guard and instantiates stream when a TTY is available;
-        // in headless environments (e.g., CI runners), `enable_raw_mode` returns an error.
-        if let Ok(mut guard) = terminal.enter_raw() {
+        // Verify stream attach/detach lifecycle unconditionally (without requiring a TTY).
+        {
+            let mut guard = terminal.attach_stream(false).unwrap();
             assert!(terminal.active_stream.lock().unwrap().is_some());
             guard.disable();
             assert!(!guard.is_enabled());
-            // Disabling guard drops active stream
             assert!(terminal.active_stream.lock().unwrap().is_none());
         }
 
-        // Dropping guard also drops active stream
-        if let Ok(_guard) = terminal.enter_raw() {
+        // Dropping guard also drops active stream.
+        {
+            let _guard = terminal.attach_stream(false).unwrap();
             assert!(terminal.active_stream.lock().unwrap().is_some());
         }
         assert!(terminal.active_stream.lock().unwrap().is_none());

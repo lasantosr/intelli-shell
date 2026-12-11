@@ -136,6 +136,11 @@ pub fn format_remote_workspace_key(scope_key: &str, remote_dir: &str) -> String 
     }
 }
 
+fn is_unc_prefix(s: &str) -> bool {
+    let t = s.trim();
+    t.starts_with(r"\\") || (t.starts_with("//") && !t.starts_with("///"))
+}
+
 /// Lexically normalizes `.` and `..` segments in a forward-slash remote path, preserving
 /// Windows drive prefixes (`C:/`) and UNC prefixes (`//server/share`).
 ///
@@ -149,6 +154,7 @@ fn normalize_remote_path_lexically(combined: &str, strip_intellishell: bool, is_
     };
     let is_unc = drive_prefix.is_none() && is_unc;
     let is_unix_abs = drive_prefix.is_none() && !is_unc && combined.starts_with('/');
+    let min_stack_len = if is_unc { 2 } else { 0 };
     let tail = if let Some(prefix) = drive_prefix {
         combined[prefix.len()..].trim_start_matches('/')
     } else {
@@ -160,13 +166,15 @@ fn normalize_remote_path_lexically(combined: &str, strip_intellishell: bool, is_
         match seg {
             "" | "." => {}
             ".." => {
-                stack.pop();
+                if stack.len() > min_stack_len {
+                    stack.pop();
+                }
             }
             other => stack.push(other),
         }
     }
 
-    if strip_intellishell && stack.last().copied() == Some(".intellishell") {
+    if strip_intellishell && stack.len() > min_stack_len && stack.last().copied() == Some(".intellishell") {
         stack.pop();
     }
 
@@ -224,29 +232,32 @@ pub fn parse_remote_workspace_key(raw: &str) -> Result<(TargetScope, String, Str
 /// against `remote_cwd` and optional `remote_home`.
 pub fn resolve_remote_dir_from_input(raw: &str, remote_cwd: &str, remote_home: Option<&str>) -> Result<String> {
     let trimmed = raw.trim();
-    let is_unc = trimmed.starts_with(r"\\");
     let replaced = trimmed.replace('\\', "/");
 
-    let combined = if replaced == "~" {
+    let (combined, is_unc) = if replaced == "~" {
         let home = remote_home.ok_or_else(|| UserFacingError::TrustInvalidPath(trimmed.to_string()))?;
-        normalize_remote_dir(home)
+        (normalize_remote_dir(home), is_unc_prefix(home))
     } else if let Some(sub) = replaced.strip_prefix("~/") {
         let home = remote_home.ok_or_else(|| UserFacingError::TrustInvalidPath(trimmed.to_string()))?;
         let norm_home = normalize_remote_dir(home);
-        format!("{}/{}", norm_home.trim_end_matches('/'), sub)
+        (
+            format!("{}/{}", norm_home.trim_end_matches('/'), sub),
+            is_unc_prefix(home),
+        )
     } else {
         let bytes = replaced.as_bytes();
         let is_win_abs =
             bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes.len() == 2 || bytes[2] == b'/');
         if replaced.starts_with('/') || is_win_abs {
-            replaced
+            (replaced, is_unc_prefix(trimmed))
         } else {
             let base = normalize_remote_dir(remote_cwd);
-            if base == "/" {
+            let combined = if base == "/" {
                 format!("/{replaced}")
             } else {
                 format!("{}/{replaced}", base.trim_end_matches('/'))
-            }
+            };
+            (combined, is_unc_prefix(remote_cwd))
         }
     };
 
@@ -842,6 +853,14 @@ mod tests {
         assert_eq!(
             resolve_remote_dir_from_input(r"\\server\share\repo", "/app", None).unwrap(),
             "//server/share/repo"
+        );
+        assert_eq!(
+            resolve_remote_dir_from_input(r"\\server\share\..\repo", "/app", None).unwrap(),
+            "//server/share/repo"
+        );
+        assert_eq!(
+            resolve_remote_dir_from_input("repo", "//server/share/sub", None).unwrap(),
+            "//server/share/sub/repo"
         );
         assert_eq!(
             resolve_remote_dir_from_input("///etc/passwd", "/app", None).unwrap(),

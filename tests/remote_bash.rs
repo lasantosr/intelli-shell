@@ -29,8 +29,13 @@ async fn test_bash_suite() -> color_eyre::Result<()> {
             )
             .await;
         assert!(
-            cancel_res.is_err(),
-            "Expected sleep 30 to be cancelled by Ctrl+C, got: {cancel_res:?}"
+            matches!(
+                cancel_res,
+                Err(intelli_shell::errors::AppError::UserFacing(
+                    intelli_shell::errors::UserFacingError::RemoteSessionFailed(ref msg)
+                )) if msg.contains("cancelled")
+            ),
+            "Expected sleep 30 to fail with Remote command cancelled, got: {cancel_res:?}"
         );
 
         let result = session

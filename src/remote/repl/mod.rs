@@ -37,7 +37,7 @@ use tracing::instrument;
 use super::{Ready, RemoteContext, RemoteSession};
 use crate::{
     config::Config,
-    errors::{AppError, UserFacingError},
+    errors::{AppError, Result, UserFacingError},
     utils::should_use_color,
 };
 
@@ -483,7 +483,7 @@ impl RemoteRepl {
                 status,
                 elapsed,
             )
-            .await;
+            .await?;
         }
         self.apply_local_outcome(res, CommandOrigin::LocalSubcommand, interactive, prompt_display, "", ct)
             .await
@@ -515,7 +515,7 @@ impl RemoteRepl {
             }
             out.flush();
         })
-        .await;
+        .await?;
         drain_crossterm_events();
         let hotkey_ct = ct.child_token();
         let res = run_with_sigint(
@@ -524,7 +524,7 @@ impl RemoteRepl {
                 .dispatch_hotkey(hotkey, user_buf, &history, self.context(), hotkey_ct.clone()),
         )
         .await;
-        self.with_output_blocking(|out| out.flush()).await;
+        self.with_output_blocking(|out| out.flush()).await?;
         drain_crossterm_events();
         self.apply_local_outcome(res, CommandOrigin::HotkeyTui, interactive, prompt_display, user_buf, ct)
             .await
@@ -565,7 +565,7 @@ impl RemoteRepl {
                 self.output.flush();
 
                 self.record_history_async(origin, cmd.to_string(), ctx, invocation_cwd, result.status, elapsed)
-                    .await;
+                    .await?;
             }
             Err(AppError::UserFacing(err)) => {
                 self.last_exit_code = 1;
@@ -730,16 +730,16 @@ impl RemoteRepl {
         Ok(())
     }
 
-    async fn with_output_blocking(&mut self, f: impl FnOnce(&mut ReplOutput) + Send + 'static) {
+    async fn with_output_blocking(&mut self, f: impl FnOnce(&mut ReplOutput) + Send + 'static) -> Result<()> {
         let mut output = std::mem::replace(&mut self.output, ReplOutput::sink());
-        if let Ok(restored) = tokio::task::spawn_blocking(move || {
+        let restored = tokio::task::spawn_blocking(move || {
             f(&mut output);
             output
         })
         .await
-        {
-            self.output = restored;
-        }
+        .map_err(|e| AppError::Unexpected(color_eyre::Report::from(e)))?;
+        self.output = restored;
+        Ok(())
     }
 
     async fn record_history_async(
@@ -750,18 +750,18 @@ impl RemoteRepl {
         invocation_cwd: String,
         status: i32,
         elapsed: std::time::Duration,
-    ) {
+    ) -> Result<()> {
         let Some(mut editor) = self.line_editor.take() else {
-            return;
+            return Ok(());
         };
-        if let Ok(restored) = tokio::task::spawn_blocking(move || {
+        let restored = tokio::task::spawn_blocking(move || {
             record_history(&mut editor, origin, &cmd, &ctx, &invocation_cwd, status, elapsed);
             editor
         })
         .await
-        {
-            self.line_editor = Some(restored);
-        }
+        .map_err(|e| AppError::Unexpected(color_eyre::Report::from(e)))?;
+        self.line_editor = Some(restored);
+        Ok(())
     }
 }
 
