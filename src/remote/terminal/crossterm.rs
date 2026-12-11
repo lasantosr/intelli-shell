@@ -71,16 +71,20 @@ impl CrosstermTerminal {
         }
     }
 
-    fn attach_stream(&self, enable_raw: bool) -> Result<RawModeGuard> {
-        let stream_slot = self.active_stream.clone();
+    fn attach_slot<T: Send + 'static>(
+        slot: &Arc<Mutex<Option<T>>>,
+        enable_raw: bool,
+        make_value: impl FnOnce() -> T,
+    ) -> Result<RawModeGuard> {
+        let slot_clone = slot.clone();
         let guard = RawModeGuard::with_cleanup(enable_raw, move || {
-            if let Ok(mut lock) = stream_slot.lock() {
+            if let Ok(mut lock) = slot_clone.lock() {
                 *lock = None;
             }
         })?;
-        let stream = EventStream::new();
-        if let Ok(mut lock) = self.active_stream.lock() {
-            *lock = Some(stream);
+        let value = make_value();
+        if let Ok(mut lock) = slot.lock() {
+            *lock = Some(value);
         }
         Ok(guard)
     }
@@ -97,7 +101,7 @@ impl LocalTerminal for CrosstermTerminal {
     }
 
     fn enter_raw(&mut self) -> Result<RawModeGuard> {
-        self.attach_stream(true)
+        Self::attach_slot(&self.active_stream, true, EventStream::new)
     }
 
     async fn next_event(&mut self) -> Option<Event> {
@@ -129,19 +133,29 @@ mod tests {
         // Before entering raw mode, no active stream
         assert!(terminal.active_stream.lock().unwrap().is_none());
 
-        // Verify stream attach/detach lifecycle unconditionally (without requiring a TTY).
+        // Verify slot attach/detach lifecycle unconditionally without requiring a TTY
+        // (EventStream::new() panics with "reader source not set" in headless CI).
+        let slot = Arc::new(Mutex::new(None));
         {
-            let mut guard = terminal.attach_stream(false).unwrap();
+            let mut guard = CrosstermTerminal::attach_slot(&slot, false, || ()).unwrap();
+            assert!(slot.lock().unwrap().is_some());
+            guard.disable();
+            assert!(!guard.is_enabled());
+            assert!(slot.lock().unwrap().is_none());
+        }
+        {
+            let _guard = CrosstermTerminal::attach_slot(&slot, false, || ()).unwrap();
+            assert!(slot.lock().unwrap().is_some());
+        }
+        assert!(slot.lock().unwrap().is_none());
+
+        // When a TTY is available, also verify enter_raw attaches/detaches the real EventStream.
+        let mut terminal = CrosstermTerminal::new();
+        if let Ok(mut guard) = terminal.enter_raw() {
             assert!(terminal.active_stream.lock().unwrap().is_some());
             guard.disable();
             assert!(!guard.is_enabled());
             assert!(terminal.active_stream.lock().unwrap().is_none());
-        }
-
-        // Dropping guard also drops active stream.
-        {
-            let _guard = terminal.attach_stream(false).unwrap();
-            assert!(terminal.active_stream.lock().unwrap().is_some());
         }
         assert!(terminal.active_stream.lock().unwrap().is_none());
     }
