@@ -20,6 +20,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 use wait_timeout::ChildExt;
 
+use crate::errors::{AppError, UserFacingError};
+
 #[derive(Debug)]
 pub struct ShellInfo {
     pub kind: ShellType,
@@ -69,7 +71,13 @@ static PARENT_SHELL_INFO: LazyLock<ShellInfo> = LazyLock::new(|| {
     let pid = Pid::from_u32(process::id());
 
     tracing::debug!("Retrieving info for pid {pid}");
-    let sys = System::new_all();
+    let Ok(sys) = System::new_all() else {
+        tracing::warn!("Couldn't initialize system info, assuming {default}");
+        return ShellInfo {
+            kind: default,
+            version: None,
+        };
+    };
 
     let parent_process = sys
         .process(Pid::from_u32(process::id()))
@@ -580,8 +588,55 @@ pub fn prepare_command_execution(
     Ok(cmd)
 }
 
+/// Determines whether to use color for a given output stream based on standard environment variables.
+///
+/// Precedence:
+/// 1. `NO_COLOR` environment variable (if set to any value, disables color)
+/// 2. `CLICOLOR_FORCE` environment variable (if set and not "0", forces color)
+/// 3. `CLICOLOR` environment variable (if set to "0", disables color)
+/// 4. `stream_is_tty` (default if not overridden by env vars)
+pub fn should_use_color(stream_is_tty: bool) -> bool {
+    if env::var("NO_COLOR").is_ok() {
+        return false;
+    }
+
+    if let Ok(force_val) = env::var("CLICOLOR_FORCE")
+        && !force_val.is_empty()
+        && force_val != "0"
+    {
+        return true;
+    }
+
+    if let Ok(clicolor_val) = env::var("CLICOLOR")
+        && clicolor_val == "0"
+    {
+        return false;
+    }
+
+    stream_is_tty
+}
+
+/// Opens the specified configuration file path in the user's default text editor,
+/// creating any missing parent directories if necessary.
+pub fn open_config_in_editor(config_path: &Path) -> Result<(), AppError> {
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)
+            .wrap_err_with(|| format!("Failed to create config directory: {}", parent.display()))
+            .map_err(AppError::Unexpected)?;
+    }
+    edit::edit_file(config_path).map_err(|e| {
+        AppError::UserFacing(UserFacingError::ConfigEditorFailed(
+            config_path.display().to_string(),
+            e.to_string(),
+        ))
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::env;
+
     use tokio_util::sync::CancellationToken;
 
     use super::execute_shell_command_capture;
@@ -609,5 +664,13 @@ mod tests {
         assert!(terminated_by_token);
         assert!(!status.success());
         Ok(())
+    }
+
+    #[test]
+    fn test_should_use_color_tty_fallback() {
+        if env::var("NO_COLOR").is_err() && env::var("CLICOLOR_FORCE").is_err() && env::var("CLICOLOR").is_err() {
+            assert!(super::should_use_color(true));
+            assert!(!super::should_use_color(false));
+        }
     }
 }

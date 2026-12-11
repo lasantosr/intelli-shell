@@ -13,8 +13,8 @@ intelli-shell trust reset [OPTIONS] [PATH]
 
 - **`PATH`** Target workspace directory or `.intellishell` path.
 
-  If omitted (and `--all` is not passed), it defaults to the current working directory. This argument cannot be combined
-  with `--all`.
+  Supports local paths as well as remote workspace URIs (for example, `ssh://[user@]host[:port]/...`). If omitted (and
+  `--all` is not passed), it defaults to the current working directory. This argument cannot be combined with `--all`.
 
 ## Options
 

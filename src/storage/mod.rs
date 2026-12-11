@@ -24,16 +24,22 @@ mod command;
 mod completion;
 mod import_export;
 mod release;
+#[cfg(feature = "remote")]
+mod remote_history;
 mod trust;
 mod variable;
 mod version;
 
+#[cfg(feature = "remote")]
+pub use remote_history::{
+    RemoteHistoryCommandFilter, RemoteHistoryDirection, RemoteHistoryEntry, RemoteHistoryQuery, RemoteHistoryStore,
+};
 pub(crate) use sea_query_rusqlite::RusqliteBinder;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 /// `SqliteStorage` provides an interface for interacting with a SQLite database to store and retrieve application data,
-/// primarily [`Command`] and [`VariableValue`] entities
+/// primarily [`Command`](crate::model::Command) and [`VariableValue`](crate::model::VariableValue) entities
 #[derive(Clone)]
 pub struct SqliteStorage {
     /// Whether the workspace-level temp tables are created
@@ -227,11 +233,7 @@ impl SqliteStorage {
                 use rusqlite::types::Value;
 
                 let mut stmt = conn.prepare(&sql)?;
-                let column_names = stmt
-                    .column_names()
-                    .into_iter()
-                    .map(String::from)
-                    .collect::<Vec<String>>();
+                let column_names = stmt.column_names().map(String::from).collect::<Vec<String>>();
                 let columns_len = column_names.len();
                 let mut table = Table::new();
                 table.add_row(Row::from(column_names));

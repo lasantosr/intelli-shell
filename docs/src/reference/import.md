@@ -38,8 +38,8 @@ intelli-shell import [OPTIONS] [LOCATION]
 
 - `--dry-run`
   
-  Performs a "trial run" of the import. Commands are parsed and displayed but are **not** saved to your library, which is
-  useful for inspecting a source before committing.
+  Performs a "trial run" of the import. Commands are parsed and displayed but are **not** saved to your library, which
+  is useful for inspecting a source before committing.
 
 - `--ai`
   

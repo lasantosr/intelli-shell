@@ -1,4 +1,3 @@
-use color_eyre::eyre::Result;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
@@ -7,7 +6,7 @@ use crate::{
     cli::VariableReplaceProcess,
     component::{Component, trust::TrustPromptComponent, variable::VariableReplacementComponent},
     config::Config,
-    errors::AppError,
+    errors::Result,
     format_error,
     model::CommandTemplate,
     service::IntelliShellService,
@@ -20,7 +19,8 @@ impl Process for VariableReplaceProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
-        match service.replace_command_variables(self.command.into_inner(), self.values, self.use_env) {
+        let command = self.command.resolve(!service.is_remote())?;
+        match service.replace_command_variables(command, self.values, self.use_env) {
             Ok(command) => Ok(ProcessOutput::success().stdout(&command).fileout(command)),
             Err(missing) => Ok(ProcessOutput::fail().stderr(format_error!(
                 config.theme,
@@ -40,12 +40,10 @@ impl InteractiveProcess for VariableReplaceProcess {
         inline: bool,
         cancellation_token: CancellationToken,
     ) -> Result<Box<dyn Component>> {
-        let pending_trust = service
-            .load_workspace_items(&config.trusted_paths, true)
-            .await
-            .map_err(AppError::into_report)?;
+        let command = self.command.resolve(!service.is_remote())?;
+        let pending_trust = service.load_workspace_items(&config.trusted_paths, true).await?;
         let theme = config.theme.clone();
-        let command = CommandTemplate::parse(self.command.into_inner(), true);
+        let command = CommandTemplate::parse(command, true);
         let next = Box::new(VariableReplacementComponent::new(
             service.clone(),
             config.theme,

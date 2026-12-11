@@ -1,12 +1,9 @@
-use std::path::Path;
-
-use color_eyre::Result;
 use tokio_util::sync::CancellationToken;
 
 use super::{Process, ProcessOutput};
 use crate::{
-    cli::TrustDenyProcess, config::Config, errors::AppError, format_error, format_msg, service::IntelliShellService,
-    utils::config_auto_trust_warning,
+    cli::TrustDenyProcess, config::Config, errors::Result, format_msg, service::IntelliShellService,
+    utils::config_auto_trust_warning_for_target,
 };
 
 impl Process for TrustDenyProcess {
@@ -16,22 +13,24 @@ impl Process for TrustDenyProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
-        match service.trust_deny_folder(self.path).await {
-            Ok(path) => {
-                let mut msg = format_msg!(
-                    config.theme,
-                    "Denied workspace folder {}",
-                    config.theme.secondary.apply(&path)
-                );
-                if let Some(warn) = config_auto_trust_warning(&config, Path::new(&path)) {
-                    msg.push('\n');
-                    msg.push_str(&warn);
-                }
-                Ok(ProcessOutput::success().stderr(msg))
-            }
-            Err(AppError::UserFacing(err)) => Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}"))),
-            Err(AppError::Unexpected(report)) => Err(report),
+        let path = service.trust_deny_folder(self.path).await?;
+        let mut msg = format_msg!(
+            config.theme,
+            "Denied workspace folder {}",
+            config.theme.secondary.apply(&path)
+        );
+        let remote_ctx = service.remote_context();
+        if let Some(warn) = config_auto_trust_warning_for_target(
+            &config,
+            &path,
+            remote_ctx.and_then(|c| c.home()),
+            remote_ctx.and_then(|c| c.user()),
+            remote_ctx.is_some_and(|c| c.os_info() == "Windows"),
+        ) {
+            msg.push('\n');
+            msg.push_str(&warn);
         }
+        Ok(ProcessOutput::success().stderr(msg))
     }
 }
 

@@ -51,7 +51,7 @@ pub fn remove_newlines(str: impl AsRef<str>) -> String {
 
 /// Normalizes a string by performing ASCII transliteration and converting to lowercase.
 ///
-/// This uses the [unidecode] crate to approximate non-ASCII characters with their closest ASCII equivalents, and then
+/// This uses the [mod@unidecode] crate to approximate non-ASCII characters with their closest ASCII equivalents, and then
 /// converts the entire string to lowercase. Then, remove any non-alphanumeric character and consecutive whitespaces,
 /// returning the trimmed string.
 ///
@@ -72,7 +72,7 @@ pub fn flatten_str(s: impl AsRef<str>) -> String {
 
 /// Normalizes a variable name string by performing ASCII transliteration and converting to lowercase.
 ///
-/// This uses the [unidecode] crate to approximate non-ASCII characters with their closest ASCII equivalents, and then
+/// This uses the [mod@unidecode] crate to approximate non-ASCII characters with their closest ASCII equivalents, and then
 /// converts the entire string to lowercase. Then, remove any non-allowed character and consecutive whitespaces,
 /// returning the trimmed string.
 ///

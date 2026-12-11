@@ -141,11 +141,8 @@ function Update-Profile {
 
 # IntelliShell
 `$env:INTELLI_HOME = "$($env:INTELLI_HOME)"
-# `$env:INTELLI_SEARCH_HOTKEY = 'Ctrl+Spacebar'
-# `$env:INTELLI_VARIABLE_HOTKEY = 'Ctrl+l'
-# `$env:INTELLI_BOOKMARK_HOTKEY = 'Ctrl+b'
-# `$env:INTELLI_FIX_HOTKEY = 'Ctrl+x'
 # Set-Alias -Name 'is' -Value 'intelli-shell'
+# function issh { intelli-shell ssh `$args }
 intelli-shell.exe init powershell | Out-String | Invoke-Expression
 
 "@
@@ -154,11 +151,8 @@ intelli-shell.exe init powershell | Out-String | Invoke-Expression
 
 # IntelliShell
 `$env.INTELLI_HOME = '$($env:INTELLI_HOME)'
-# `$env.INTELLI_SEARCH_HOTKEY = "control space"
-# `$env.INTELLI_VARIABLE_HOTKEY = "control char_l"
-# `$env.INTELLI_BOOKMARK_HOTKEY = "control char_b"
-# `$env.INTELLI_FIX_HOTKEY = "control char_x"
 # alias is = intelli-shell
+# alias issh = intelli-shell ssh
 mkdir (`$nu.data-dir | path join "vendor/autoload")
 intelli-shell init nushell | save -f (`$nu.data-dir | path join "vendor/autoload/intelli-shell.nu")
 

@@ -10,6 +10,7 @@ use super::get_working_dir;
 use crate::{
     config::Config,
     errors::{Result, UserFacingError},
+    model::TargetScope,
 };
 
 /// Returns the implicit global `.intellishell` path in the user's home directory, if available.
@@ -86,6 +87,211 @@ pub async fn resolve_workspace_path(path: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
+/// Returns `true` if `key` starts with a recognized remote workspace URI scheme (e.g. `ssh://`).
+pub fn is_remote_workspace_key(key: &str) -> bool {
+    TargetScope::has_remote_scheme(key.trim())
+}
+
+/// Normalizes a remote directory path into forward-slash form, trimming surrounding whitespace
+/// and trailing slashes (except for `/` or Windows drive roots like `C:/`).
+pub fn normalize_remote_dir(remote_dir: &str) -> String {
+    let trimmed = remote_dir.trim();
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    let is_unc = trimmed.starts_with(r"\\");
+    let normalized = trimmed.replace('\\', "/");
+    if normalized == "/" {
+        return "/".to_string();
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        return normalized;
+    }
+    let without_trailing = normalized.trim_end_matches('/');
+    if without_trailing.is_empty() && normalized.starts_with('/') {
+        "/".to_string()
+    } else if without_trailing.len() == 2
+        && without_trailing.as_bytes()[0].is_ascii_alphabetic()
+        && without_trailing.as_bytes()[1] == b':'
+    {
+        format!("{without_trailing}/")
+    } else if is_unc {
+        format!("//{}", without_trailing.trim_start_matches('/'))
+    } else {
+        without_trailing.to_string()
+    }
+}
+
+/// Formats a canonical remote workspace storage key from a remote scope key and a remote directory.
+pub fn format_remote_workspace_key(scope_key: &str, remote_dir: &str) -> String {
+    let norm_dir = normalize_remote_dir(remote_dir);
+    let base = scope_key.trim_end_matches('/');
+    if norm_dir == "/" {
+        format!("{base}/")
+    } else if norm_dir.starts_with('/') {
+        format!("{base}{norm_dir}")
+    } else {
+        format!("{base}/{norm_dir}")
+    }
+}
+
+/// Parses an explicit remote `<scheme>://<authority>/<remote_path>` argument (e.g. `ssh://...`) into
+/// `(scope, remote_dir, canonical_key)`.
+///
+/// Strips a trailing `/.intellishell` segment if present (matching local `resolve_workspace_path`).
+pub fn parse_remote_workspace_key(raw: &str) -> Result<(TargetScope, String, String)> {
+    let trimmed = raw.trim();
+    let Some((scheme_prefix, rest)) = TargetScope::split_remote_scheme(trimmed) else {
+        return Err(UserFacingError::TrustInvalidPath(trimmed.to_string()).into());
+    };
+    let Some((authority, path_part)) = rest.split_once('/') else {
+        return Err(UserFacingError::TrustInvalidPath(trimmed.to_string()).into());
+    };
+    let scope = TargetScope::parse_remote_authority(scheme_prefix, authority)?;
+    let scope_key = scope.as_storage_key();
+
+    let path_norm = path_part.replace('\\', "/");
+    let raw_dir = {
+        let bytes = path_norm.as_bytes();
+        if (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            && (bytes.len() == 2 || bytes[2] == b'/')
+        {
+            path_norm
+        } else {
+            format!("/{path_norm}")
+        }
+    };
+
+    let mut dir = normalize_remote_dir(&raw_dir);
+    if dir == "/.intellishell" {
+        dir = "/".to_string();
+    } else if let Some(parent) = dir.strip_suffix("/.intellishell") {
+        dir = normalize_remote_dir(parent);
+    }
+
+    let key = format_remote_workspace_key(&scope_key, &dir);
+    Ok((scope, dir, key))
+}
+
+/// Resolves a user-provided remote path (possibly relative, `~`-prefixed, or pointing to `.intellishell`)
+/// against `remote_cwd` and optional `remote_home`.
+pub fn resolve_remote_dir_from_input(raw: &str, remote_cwd: &str, remote_home: Option<&str>) -> String {
+    let trimmed = raw.trim();
+    let replaced = trimmed.replace('\\', "/");
+
+    let combined = if replaced == "~" {
+        remote_home.map(normalize_remote_dir).unwrap_or_else(|| "~".to_string())
+    } else if let Some(sub) = replaced.strip_prefix("~/") {
+        if let Some(home) = remote_home {
+            let norm_home = normalize_remote_dir(home);
+            format!("{}/{}", norm_home.trim_end_matches('/'), sub)
+        } else {
+            replaced
+        }
+    } else {
+        let bytes = replaced.as_bytes();
+        let is_win_abs =
+            bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes.len() == 2 || bytes[2] == b'/');
+        if replaced.starts_with('/') || is_win_abs {
+            replaced
+        } else {
+            let base = normalize_remote_dir(remote_cwd);
+            if base == "/" {
+                format!("/{replaced}")
+            } else {
+                format!("{}/{replaced}", base.trim_end_matches('/'))
+            }
+        }
+    };
+
+    // Lexical normalization of `.` and `..`
+    let bytes = combined.as_bytes();
+    let drive_prefix = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(&combined[..2])
+    } else {
+        None
+    };
+    let is_unix_abs = drive_prefix.is_none() && combined.starts_with('/');
+    let tail = if let Some(prefix) = drive_prefix {
+        combined[prefix.len()..].trim_start_matches('/')
+    } else {
+        combined.as_str()
+    };
+
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in tail.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+
+    if stack.last().copied() == Some(".intellishell") {
+        stack.pop();
+    }
+
+    if let Some(prefix) = drive_prefix {
+        if stack.is_empty() {
+            format!("{prefix}/")
+        } else {
+            format!("{prefix}/{}", stack.join("/"))
+        }
+    } else if is_unix_abs {
+        format!("/{}", stack.join("/"))
+    } else if stack.is_empty() {
+        ".".to_string()
+    } else {
+        stack.join("/")
+    }
+}
+
+/// Returns `true` if `remote_dir` is an implicitly trusted global location on the remote host
+/// (`~` or `/etc` / `C:\ProgramData`).
+pub fn is_remote_implicit_global_dir(
+    remote_dir: &str,
+    remote_home: Option<&str>,
+    remote_user: Option<&str>,
+) -> bool {
+    let dir = normalize_remote_dir(remote_dir);
+
+    if dir == "/etc" || dir.eq_ignore_ascii_case("C:/ProgramData") {
+        return true;
+    }
+
+    if let Some(home) = remote_home {
+        let norm_home = normalize_remote_dir(home);
+        if dir == norm_home || (norm_home.contains(':') && dir.eq_ignore_ascii_case(&norm_home)) {
+            return true;
+        }
+    } else if let Some(user) = remote_user
+        && !user.is_empty()
+    {
+        if user == "root" && (dir == "/root" || dir == "/Users/root") {
+            return true;
+        }
+        if dir == format!("/home/{user}") || dir == format!("/Users/{user}") {
+            return true;
+        }
+        let win_user = user.rsplit('\\').next().unwrap_or(user);
+        let bytes = dir.as_bytes();
+        if !win_user.is_empty()
+            && bytes.len() >= 9
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2..9].eq_ignore_ascii_case(b"/Users/")
+            && dir[9..].eq_ignore_ascii_case(win_user)
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Returns a formatted warning if `config` still auto-trusts `workspace_path` via implicit global location or
 /// `trusted_paths`.
 pub fn config_auto_trust_warning(config: &Config, workspace_path: &Path) -> Option<String> {
@@ -105,6 +311,49 @@ pub fn config_auto_trust_warning(config: &Config, workspace_path: &Path) -> Opti
         ));
     }
     None
+}
+
+/// Returns a formatted warning if `config` still auto-trusts `workspace_key` (local path or remote workspace key)
+/// via implicit global location or `trusted_paths`.
+pub fn config_auto_trust_warning_for_target(
+    config: &Config,
+    workspace_key: &str,
+    remote_home: Option<&str>,
+    remote_user: Option<&str>,
+    remote_is_windows: bool,
+) -> Option<String> {
+    if is_remote_workspace_key(workspace_key) {
+        if let Ok((scope, remote_dir, canon_key)) = parse_remote_workspace_key(workspace_key) {
+            let effective_user = remote_user.or_else(|| scope.user());
+            if is_remote_implicit_global_dir(&remote_dir, remote_home, effective_user) {
+                return Some(format!(
+                    "{}Note: {} is an implicitly trusted global location and remains trusted.",
+                    config.theme.accent.apply("[Warning] "),
+                    canon_key
+                ));
+            }
+            let bytes = remote_dir.as_bytes();
+            let looks_like_windows = remote_dir.starts_with("//")
+                || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+            if matches_remote_trusted_paths(
+                &canon_key,
+                remote_home,
+                &config.trusted_paths,
+                remote_is_windows || looks_like_windows,
+            ) {
+                return Some(format!(
+                    "{}A `trusted_paths` rule in config.toml still auto-trusts `{}`. Add `!{}` to config.toml to \
+                     override it.",
+                    config.theme.accent.apply("[Warning] "),
+                    canon_key,
+                    canon_key
+                ));
+            }
+        }
+        None
+    } else {
+        config_auto_trust_warning(config, Path::new(workspace_key))
+    }
 }
 
 /// Normalizes a path into a forward-slash string for glob matching, stripping Windows extended-length
@@ -181,6 +430,10 @@ fn matches_trusted_paths_with_options(
             (false, trimmed)
         };
 
+        if is_remote_workspace_key(pattern_part) {
+            continue;
+        }
+
         let Some(pattern) = expand_rule_pattern(pattern_part, home_dir) else {
             tracing::warn!("Skipping trusted_paths rule with unresolvable home directory: {raw_rule}");
             continue;
@@ -199,6 +452,97 @@ fn matches_trusted_paths_with_options(
         };
 
         if glob.is_match(&ws_norm) || glob.is_match(&intellishell_norm) {
+            matched = Some(!negated);
+        }
+    }
+
+    matched.unwrap_or(false)
+}
+
+/// Expands a remote `trusted_paths` rule pattern (e.g. `ssh://...`), supporting optional `/~` or `/~/...`
+/// expansion right after the authority when `remote_home` is available.
+fn expand_remote_rule_pattern(rule: &str, remote_home: Option<&str>) -> Option<String> {
+    let normalized = rule.trim().replace('\\', "/");
+    let (scheme_prefix, rest) = TargetScope::split_remote_scheme(&normalized)?;
+    let (authority, path_part) = rest.split_once('/')?;
+    if authority.is_empty() {
+        return None;
+    }
+    let scope_prefix = format!("{scheme_prefix}{authority}");
+
+    let expanded = if path_part == "~" {
+        let home = remote_home?;
+        format_remote_workspace_key(&scope_prefix, home)
+    } else if let Some(sub) = path_part.strip_prefix("~/") {
+        let home = remote_home?;
+        let norm_home = normalize_remote_dir(home);
+        let joined = format!("{}/{}", norm_home.trim_end_matches('/'), sub);
+        format_remote_workspace_key(&scope_prefix, &joined)
+    } else if path_part.is_empty() {
+        format!("{scope_prefix}/")
+    } else {
+        let trimmed_path = path_part.trim_end_matches('/');
+        if trimmed_path.is_empty() {
+            format!("{scope_prefix}/")
+        } else {
+            format!("{scope_prefix}/{trimmed_path}")
+        }
+    };
+
+    Some(expanded)
+}
+
+/// Evaluates remote rules in `config.trusted_paths` top-to-bottom (last match wins) against a canonical
+/// remote workspace key (e.g. `ssh://alice@prod:22/opt/app`).
+///
+/// Local rules are ignored. Rules starting with `!` before a remote URI negate auto-trust.
+pub fn matches_remote_trusted_paths(
+    remote_workspace_key: &str,
+    remote_home: Option<&str>,
+    rules: &[String],
+    case_insensitive: bool,
+) -> bool {
+    let intellishell_key = if remote_workspace_key.ends_with('/') {
+        format!("{remote_workspace_key}.intellishell")
+    } else {
+        format!("{remote_workspace_key}/.intellishell")
+    };
+
+    let mut matched: Option<bool> = None;
+
+    for raw_rule in rules {
+        let trimmed = raw_rule.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (negated, pattern_part) = if let Some(rest) = trimmed.strip_prefix('!') {
+            (true, rest)
+        } else {
+            (false, trimmed)
+        };
+
+        if !is_remote_workspace_key(pattern_part) {
+            continue;
+        }
+
+        let Some(pattern) = expand_remote_rule_pattern(pattern_part, remote_home) else {
+            tracing::warn!("Skipping remote trusted_paths rule with invalid syntax or unresolvable home: {raw_rule}");
+            continue;
+        };
+
+        let glob = match GlobBuilder::new(&pattern)
+            .literal_separator(true)
+            .case_insensitive(case_insensitive)
+            .build()
+        {
+            Ok(g) => g.compile_matcher(),
+            Err(err) => {
+                tracing::warn!("Invalid glob pattern in trusted_paths '{raw_rule}': {err}");
+                continue;
+            }
+        };
+
+        if glob.is_match(remote_workspace_key) || glob.is_match(&intellishell_key) {
             matched = Some(!negated);
         }
     }
@@ -349,5 +693,147 @@ mod tests {
             None,
             true,
         ));
+    }
+
+    #[test]
+    fn test_remote_workspace_key_formatting_and_parsing() {
+        assert_eq!(
+            format_remote_workspace_key("ssh://alice@prod:22", "/app/my-repo/"),
+            "ssh://alice@prod:22/app/my-repo"
+        );
+        assert_eq!(
+            format_remote_workspace_key("ssh://alice@prod", "/"),
+            "ssh://alice@prod/"
+        );
+        assert_eq!(
+            format_remote_workspace_key("ssh://alice@win", r"C:\projects\backend\"),
+            "ssh://alice@win/C:/projects/backend"
+        );
+
+        let (scope, dir, key) = parse_remote_workspace_key("ssh://alice@prod:22/app/my-repo/.intellishell").unwrap();
+        assert_eq!(scope.to_string(), "ssh://alice@prod:22");
+        assert_eq!(scope.user(), Some("alice"));
+        assert_eq!(dir, "/app/my-repo");
+        assert_eq!(key, "ssh://alice@prod:22/app/my-repo");
+
+        let (_scope, root_dir, root_key) = parse_remote_workspace_key("SSH://alice@prod/.intellishell").unwrap();
+        assert_eq!(root_dir, "/");
+        assert_eq!(root_key, "ssh://alice@prod/");
+
+        let (_scope, win_dir, win_key) = parse_remote_workspace_key(r"ssh://alice@win/C:\work\.intellishell").unwrap();
+        assert_eq!(win_dir, "C:/work");
+        assert_eq!(win_key, "ssh://alice@win/C:/work");
+
+        assert!(parse_remote_workspace_key("ssh://alice@prod").is_err());
+        assert!(parse_remote_workspace_key("/local/path").is_err());
+    }
+
+    #[test]
+    fn test_is_remote_implicit_global_dir() {
+        assert!(is_remote_implicit_global_dir("/etc", None, None));
+        assert!(is_remote_implicit_global_dir(r"C:\ProgramData", None, None));
+        assert!(is_remote_implicit_global_dir(
+            "/srv/users/alice/",
+            Some("/srv/users/alice"),
+            Some("alice")
+        ));
+        assert!(!is_remote_implicit_global_dir(
+            "/srv/users/alice/repos",
+            Some("/srv/users/alice"),
+            Some("alice")
+        ));
+        // Fallback when remote_home is unknown
+        assert!(is_remote_implicit_global_dir("/home/alice", None, Some("alice")));
+        assert!(is_remote_implicit_global_dir("/root", None, Some("root")));
+        assert!(is_remote_implicit_global_dir(
+            r"C:\Users\alice",
+            None,
+            Some(r"DESKTOP\Alice")
+        ));
+        assert!(!is_remote_implicit_global_dir("/app/repo", None, Some("alice")));
+    }
+
+    #[test]
+    fn test_remote_and_local_trusted_paths_strict_isolation() {
+        let rules = vec![
+            "/**".to_string(),
+            "ssh://alice@prod/opt/**".to_string(),
+            "!ssh://alice@prod/opt/untrusted/**".to_string(),
+            "ssh://alice@prod/~/repos/**".to_string(),
+        ];
+
+        // Remote matcher ignores `/**` and applies `ssh://` rules + remote `~` expansion + `!` negation
+        assert!(!matches_remote_trusted_paths(
+            "ssh://alice@prod/var/www",
+            Some("/home/alice"),
+            &rules,
+            false,
+        ));
+        assert!(matches_remote_trusted_paths(
+            "ssh://alice@prod/opt/app",
+            Some("/home/alice"),
+            &rules,
+            false,
+        ));
+        assert!(!matches_remote_trusted_paths(
+            "ssh://alice@prod/opt/untrusted/repo",
+            Some("/home/alice"),
+            &rules,
+            false,
+        ));
+        assert!(matches_remote_trusted_paths(
+            "ssh://alice@prod/home/alice/repos/service",
+            Some("/home/alice"),
+            &rules,
+            false,
+        ));
+
+        // Local matcher ignores `ssh://` rules
+        let ssh_only_rules = vec!["ssh://alice@prod/opt/**".to_string()];
+        assert!(!matches_trusted_paths_with_options(
+            Path::new("/opt/app"),
+            &ssh_only_rules,
+            None,
+            false,
+        ));
+
+        // Windows remote case-insensitivity
+        let win_rules = vec!["ssh://alice@win/C:/Repos/**".to_string()];
+        assert!(matches_remote_trusted_paths(
+            "ssh://alice@win/c:/repos/my-app",
+            None,
+            &win_rules,
+            true,
+        ));
+
+        // Offline warning infers Windows case-insensitivity from drive-letter remote path
+        let config = Config {
+            trusted_paths: win_rules,
+            ..Default::default()
+        };
+        assert!(
+            config_auto_trust_warning_for_target(&config, "ssh://alice@win/c:/repos/my-app", None, None, false)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn test_resolve_remote_dir_from_input() {
+        assert_eq!(
+            resolve_remote_dir_from_input(".", "/app/sub", Some("/home/alice")),
+            "/app/sub"
+        );
+        assert_eq!(
+            resolve_remote_dir_from_input("../repo/.intellishell", "/app/sub", Some("/home/alice")),
+            "/app/repo"
+        );
+        assert_eq!(
+            resolve_remote_dir_from_input("~/repos/app", "/app/sub", Some("/home/alice")),
+            "/home/alice/repos/app"
+        );
+        assert_eq!(
+            resolve_remote_dir_from_input(r"C:\work\api\.intellishell", r"C:\other", None),
+            "C:/work/api"
+        );
     }
 }

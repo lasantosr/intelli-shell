@@ -120,6 +120,32 @@ else
   echo "IntelliShell configuration file already exists."
 fi
 
+# --- SSH Server Setup for Testing Remote REPL Sessions ---
+echo "Configuring SSH server for local testing..."
+sudo mkdir -p /var/run/sshd
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+
+if [ ! -f "$HOME/.ssh/id_ed25519" ]; then
+  ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+fi
+
+if ! grep -q -f "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/authorized_keys" 2>/dev/null; then
+  cat "$HOME/.ssh/id_ed25519.pub" >> "$HOME/.ssh/authorized_keys"
+  chmod 600 "$HOME/.ssh/authorized_keys"
+fi
+
+cat << EOF > "$HOME/.ssh/config"
+Host localhost 127.0.0.1
+  StrictHostKeyChecking no
+  UserKnownHostsFile /dev/null
+  IdentityFile ~/.ssh/id_ed25519
+EOF
+chmod 600 "$HOME/.ssh/config"
+
+echo "Starting SSH server..."
+sudo service ssh start || true
+
 # --- Run Initial Cargo Build ---
 echo "Running initial cargo build..."
 cargo build

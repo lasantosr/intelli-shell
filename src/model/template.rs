@@ -10,7 +10,7 @@ use heck::ToShoutySnakeCase;
 use itertools::Itertools;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
-use super::VariableValue;
+use super::{TargetScope, VariableValue};
 use crate::utils::{
     COMMAND_VARIABLE_REGEX, COMMAND_VARIABLE_REGEX_ALT, SplitCaptures, SplitItem, flatten_str, flatten_variable_name,
     extract_root_cmd,
@@ -148,13 +148,14 @@ impl CommandTemplate {
         }
     }
 
-    /// Creates a [VariableValue] for this command with the given flat variable name and value
+    /// Creates a [VariableValue] for this command with the given flat variable name, value, and scope
     pub fn new_variable_value_for(
         &self,
         flat_variable_name: impl Into<String>,
         value: impl Into<String>,
+        scope: TargetScope,
     ) -> VariableValue {
-        VariableValue::new(&self.flat_root_cmd, flat_variable_name, value)
+        VariableValue::new(&self.flat_root_cmd, flat_variable_name, value, scope)
     }
 }
 impl Display for CommandTemplate {

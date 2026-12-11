@@ -142,7 +142,11 @@ impl<'a> From<(u8, VariableSuggestion, f64)> for VariableSuggestionItem<'a> {
                 value,
                 score,
             },
-            VariableSuggestion::Environment { env_var_name, value } => {
+            VariableSuggestion::Environment {
+                env_var_name,
+                value,
+                formatted,
+            } => {
                 if let Some(value) = value {
                     Self::Environment {
                         sort_index,
@@ -151,9 +155,10 @@ impl<'a> From<(u8, VariableSuggestion, f64)> for VariableSuggestionItem<'a> {
                         score,
                     }
                 } else {
+                    let content = formatted.unwrap_or_else(|| format_env_var(&env_var_name));
                     Self::Environment {
                         sort_index,
-                        content: format_env_var(env_var_name),
+                        content,
                         is_value: false,
                         score,
                     }

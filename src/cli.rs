@@ -4,7 +4,6 @@ use clap::{
     Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
     builder::{ValueParser, styling::Style},
 };
-use clap_stdin::{FileOrStdin, MaybeStdin};
 use color_eyre::{Result, eyre::eyre};
 use itertools::Itertools;
 use regex::Regex;
@@ -15,7 +14,12 @@ use reqwest::{
 use semver::Version;
 use tracing::instrument;
 
-use crate::model::{SearchMode, TldrConnectionMode};
+#[cfg(feature = "tldr")]
+use crate::model::TldrConnectionMode;
+use crate::{
+    model::SearchMode,
+    utils::{LazyFileOrStdin, LazyMaybeStdin},
+};
 
 /// Like IntelliSense, but for shells
 ///
@@ -88,7 +92,7 @@ pub enum CliProcess {
     ///
     /// Anything enclosed in double brackets is considered a variable: echo {{message}}
     ///
-    /// This command also supports an alternative <variable> syntax, to improve compatibility
+    /// This command also supports an alternative `<variable>` syntax, to improve compatibility
     #[command(after_long_help = include_str!("_examples/replace.txt"))]
     Replace(Interactive<VariableReplaceProcess>),
 
@@ -128,6 +132,11 @@ pub enum CliProcess {
 
     /// Displays the changelog of the application
     Changelog(ChangelogProcess),
+
+    #[cfg(feature = "remote")]
+    /// Starts a remote REPL shell session via SSH
+    #[command(after_long_help = include_str!("_examples/ssh.txt"))]
+    Ssh(SshProcess),
 }
 
 #[cfg(feature = "tldr")]
@@ -212,7 +221,7 @@ pub struct InteractiveOptions {
 pub struct QueryProcess {
     /// The query to run (reads from stdin if '-')
     #[arg(default_value = "-")]
-    pub sql: FileOrStdin,
+    pub sql: LazyFileOrStdin,
 }
 
 /// Generates the integration shell script
@@ -306,7 +315,7 @@ pub struct VariableReplaceProcess {
     ///
     /// Take into consideration shell expansion and quote any special character that must be kept
     #[arg(default_value = "-")]
-    pub command: MaybeStdin<String>,
+    pub command: LazyMaybeStdin,
 
     /// Values for the variables, can be specified multiple times
     ///
@@ -462,7 +471,7 @@ impl From<HttpMethod> for Method {
 pub struct TldrFetchProcess {
     /// Category to fetch, skip to fetch for current platform (e.g., `common`, `linux`, `osx`, `windows`)
     ///
-    /// For a full list of available categories, see: https://github.com/tldr-pages/tldr/tree/main/pages
+    /// For a full list of available categories, see: <https://github.com/tldr-pages/tldr/tree/main/pages>
     pub category: Option<String>,
 
     /// Connection protocol used to reach the upstream tldr git repository
@@ -480,7 +489,7 @@ pub struct TldrFetchProcess {
     ///
     /// The file or stdin must contain the command names as found in the tldr pages repository separated by newlines
     #[arg(short = 'C', long, value_name = "FILE_OR_STDIN", num_args = 0..=1, default_missing_value = "-")]
-    pub filter_commands: Option<FileOrStdin>,
+    pub filter_commands: Option<LazyFileOrStdin>,
 }
 
 #[cfg(feature = "tldr")]
@@ -489,7 +498,7 @@ pub struct TldrFetchProcess {
 pub struct TldrClearProcess {
     /// Category to clear, skip to clear all categories
     ///
-    /// For a full list of available categories, see: https://github.com/tldr-pages/tldr/tree/main/pages
+    /// For a full list of available categories, see: <https://github.com/tldr-pages/tldr/tree/main/pages>
     pub category: Option<String>,
 }
 
@@ -588,6 +597,38 @@ pub struct ChangelogProcess {
     /// Display only major and minor releases (X.Y.0)
     #[arg(long, conflicts_with = "major")]
     pub minor: bool,
+}
+
+#[cfg(feature = "remote")]
+/// Starts a remote REPL session proxied over SSH
+#[derive(Args, Debug)]
+pub struct SshProcess {
+    /// The remote SSH destination [user@\]hostname\[:port\])
+    pub destination: String,
+
+    /// Port to connect to on the remote host
+    #[arg(short = 'p', long)]
+    pub port: Option<u16>,
+
+    /// Identity (private key) file path
+    #[arg(short = 'i', long)]
+    pub identity: Option<PathBuf>,
+
+    /// Login name on the remote host
+    #[arg(short = 'l', long)]
+    pub login_name: Option<String>,
+
+    /// Remote shell override (e.g. bash, ash, zsh, /bin/sh)
+    #[arg(short = 's', long)]
+    pub shell: Option<String>,
+
+    /// Disables persistent SQLite history for this session (keeps history in-memory only)
+    #[arg(long)]
+    pub no_history: bool,
+
+    /// Extra arguments passed directly to the ssh command
+    #[arg(last = true)]
+    pub ssh_args: Vec<String>,
 }
 
 impl Cli {
@@ -697,6 +738,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "tldr")]
     #[test]
     fn test_tldr_fetch_defaults_to_auto_connection() -> Result<()> {
         let cli = Cli::try_parse_from(["intelli-shell", "tldr", "fetch"])?;
@@ -708,6 +750,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "tldr")]
     #[test]
     fn test_tldr_fetch_parses_https_connection() -> Result<()> {
         let cli = Cli::try_parse_from(["intelli-shell", "tldr", "fetch", "--connection", "https"])?;
@@ -719,6 +762,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "tldr")]
     #[test]
     fn test_tldr_fetch_parses_ssh_connection() -> Result<()> {
         let cli = Cli::try_parse_from(["intelli-shell", "tldr", "fetch", "--connection", "ssh"])?;
@@ -756,6 +800,59 @@ mod tests {
             return Err(eyre!("Expected trust list"));
         };
 
+        Ok(())
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn test_ssh_process_parses_arguments() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "intelli-shell",
+            "ssh",
+            "user@host.example.com",
+            "-p",
+            "2222",
+            "-i",
+            "/path/to/key",
+            "-s",
+            "ash",
+            "--",
+            "-v",
+        ])?;
+        let CliProcess::Ssh(process) = cli.process else {
+            return Err(eyre!("Expected ssh process"));
+        };
+
+        assert_eq!(process.destination, "user@host.example.com");
+        assert_eq!(process.port, Some(2222));
+        assert_eq!(process.identity, Some(PathBuf::from("/path/to/key")));
+        assert_eq!(process.shell, Some("ash".to_string()));
+        assert_eq!(process.ssh_args, vec!["-v".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_lazy_maybe_stdin_parsing_is_non_blocking() -> Result<()> {
+        assert_eq!("-".parse::<LazyMaybeStdin>()?, LazyMaybeStdin::Stdin);
+        assert!(LazyMaybeStdin::Stdin.is_stdin());
+
+        let inline = "echo {{msg}}".parse::<LazyMaybeStdin>()?;
+        assert_eq!(inline, LazyMaybeStdin::Inline("echo {{msg}}".to_string()));
+        assert!(!inline.is_stdin());
+        assert_eq!(inline.resolve(true).unwrap(), "echo {{msg}}");
+
+        // Parsing `replace` with default or explicit `-` must not read stdin
+        let cli_default = Cli::try_parse_from(["intelli-shell", "replace"])?;
+        let CliProcess::Replace(it) = cli_default.process else {
+            return Err(eyre!("Expected replace process"));
+        };
+        assert_eq!(it.process.command, LazyMaybeStdin::Stdin);
+
+        let cli_inline = Cli::try_parse_from(["intelli-shell", "replace", "echo hi"])?;
+        let CliProcess::Replace(it) = cli_inline.process else {
+            return Err(eyre!("Expected replace process"));
+        };
+        assert_eq!(it.process.command, LazyMaybeStdin::Inline("echo hi".to_string()));
         Ok(())
     }
 }

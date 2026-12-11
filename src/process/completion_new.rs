@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use color_eyre::Result;
 use indicatif::ProgressBar;
 use tokio_util::sync::CancellationToken;
 
@@ -12,7 +11,7 @@ use crate::{
         completion_edit::{EditCompletionComponent, EditCompletionComponentMode},
     },
     config::Config,
-    errors::{AppError, UserFacingError},
+    errors::{Result, UserFacingError},
     format_error, format_msg,
     model::{SOURCE_USER, VariableCompletion},
     service::IntelliShellService,
@@ -60,38 +59,29 @@ impl Process for CompletionNewProcess {
             pb.finish_and_clear();
 
             // Handle the result
-            match res {
-                Ok(p) if p.is_empty() => {
-                    return Ok(
-                        ProcessOutput::fail().stderr(format_error!(config.theme, "AI generated an empty response"))
-                    );
-                }
-                Ok(provider) => {
-                    completion.suggestions_provider = provider;
-                }
-                Err(AppError::UserFacing(err)) => {
-                    return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")));
-                }
-                Err(AppError::Unexpected(report)) => return Err(report),
+            let provider = res?;
+            if provider.is_empty() {
+                return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "AI generated an empty response")));
             }
+            completion.suggestions_provider = provider;
         }
 
-        match service.create_variable_completion(completion).await {
-            Ok(c) if c.is_global() => Ok(ProcessOutput::success().stderr(format_msg!(
+        let c = service.create_variable_completion(completion).await?;
+        if c.is_global() {
+            Ok(ProcessOutput::success().stderr(format_msg!(
                 config.theme,
                 "Completion for global {} variable stored: {}",
                 config.theme.secondary.apply(&c.variable),
                 config.theme.secondary.apply(&c.suggestions_provider)
-            ))),
-            Ok(c) => Ok(ProcessOutput::success().stderr(format_msg!(
+            )))
+        } else {
+            Ok(ProcessOutput::success().stderr(format_msg!(
                 config.theme,
                 "Completion for {} variable within {} commands stored: {}",
                 config.theme.secondary.apply(&c.variable),
                 config.theme.secondary.apply(&c.root_cmd),
                 config.theme.secondary.apply(&c.suggestions_provider)
-            ))),
-            Err(AppError::UserFacing(err)) => Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}"))),
-            Err(AppError::Unexpected(report)) => Err(report),
+            )))
         }
     }
 }

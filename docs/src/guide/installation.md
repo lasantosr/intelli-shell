@@ -13,7 +13,7 @@ This guide covers the recommended automatic installation and alternative manual 
 This is the fastest and easiest way to get started. The installer script automatically detects your OS and architecture,
 downloads the correct binary, and sets up the shell integration for you.
 
-> **Note**: The installer script will attempt to update all detected shell profiles.
+> 📝 **Note**: The installer script will attempt to update all detected shell profiles.
 > If you prefer to handle shell configuration manually, you can set the `INTELLI_SKIP_PROFILE=1` environment variable
 > before running the script.
 
@@ -27,7 +27,7 @@ curl -sSf https://raw.githubusercontent.com/lasantosr/intelli-shell/main/install
 
 ### Windows
 
-> **Prerequisites**:
+> 💡 **Prerequisites**:
 >
 > - The [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 > is required.
@@ -76,8 +76,9 @@ You can also install pre-built binaries without compiling them from source.
 
 ## Updating Profile Files
 
-> **Important**: This step is handled automatically by the installer script. You only need to do this if you installed
-> IntelliShell manually (e.g., with Cargo) or if you used the `INTELLI_SKIP_PROFILE=1` option with the script.
+> ⚠️ **Important**: This step is handled automatically by the installer script. You only need to do this if you
+> installed IntelliShell manually (e.g., with Cargo) or if you used the `INTELLI_SKIP_PROFILE=1` option with the
+> script.
 
 To enable the interactive hotkeys, you must add a line to your shell's configuration file that sources the IntelliShell
 initialization script.

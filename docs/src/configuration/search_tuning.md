@@ -19,17 +19,17 @@ query, how often the command has been used, and the directory where it was last 
 
 ### Command Scoring Parameters
 
-| Key                    | Description                                                                                     |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `usage.points`         | Total points assigned based on the command's global usage count                                 |
-| `path.points`          | Total points assigned based on the command's usage history in relation to the current directory |
-| `path.exact`           | Multiplier for a command used in the exact same directory                                       |
-| `path.ancestor`        | Multiplier for a command used in a parent directory                                             |
-| `path.descendant`      | Multiplier for a command used in a child directory                                              |
-| `path.unrelated`       | Multiplier for a command used in an unrelated directory                                         |
-| `text.points`          | Total points assigned based on how well the command's text matches the search query             |
-| `text.command`         | The weight given to matches within the command string itself (e.g., `docker run...`)            |
-| `text.description`     | The weight given to matches within the command's description and hashtags                       |
+| Key                | Description                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `usage.points`     | Total points assigned based on the command's global usage count                                 |
+| `path.points`      | Total points assigned based on the command's usage history in relation to the current directory |
+| `path.exact`       | Multiplier for a command used in the exact same directory                                       |
+| `path.ancestor`    | Multiplier for a command used in a parent directory                                             |
+| `path.descendant`  | Multiplier for a command used in a child directory                                              |
+| `path.unrelated`   | Multiplier for a command used in an unrelated directory                                         |
+| `text.points`      | Total points assigned based on how well the command's text matches the search query             |
+| `text.command`     | The weight given to matches within the command string itself (e.g., `docker run...`)            |
+| `text.description` | The weight given to matches within the command's description and hashtags                       |
 
 ### "Auto" Mode Specific Tuning
 
@@ -67,5 +67,5 @@ the value was used. Total usage count is used as a tie-breaker.
 
 ---
 
-Now that you have the search ranking system fine-tuned to your workflow, you can enhance your productivity even further
-by leveraging artificial intelligence. Let's explore how to set up [**AI Integration**](./ai.md).
+Now that you have the search ranking system fine-tuned to your workflow, you can customize how remote REPL sessions
+look and behave. Let's explore how to configure [**Remote**](./remote.md).

@@ -2,7 +2,9 @@
     "name": "Rust Codespace",
     "dockerFile": "Dockerfile",
     "postCreateCommand": ".devcontainer/post-create.sh \"${containerWorkspaceFolder}\"",
+    "postStartCommand": "sudo service ssh start || true",
     "containerEnv": {
+        "INTELLI_REQUIRE_ALL_SHELLS": "1",
         "GIST_TOKEN": "${localEnv:GIST_TOKEN}",
         "OPENAI_API_KEY": "${localEnv:OPENAI_API_KEY}",
         "GEMINI_API_KEY": "${localEnv:GEMINI_API_KEY}",

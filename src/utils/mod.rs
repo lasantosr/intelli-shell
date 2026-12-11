@@ -67,5 +67,6 @@ using! {
     pub installation,
     pub markdown,
     pub destructive,
+    pub stdin,
     pub trust,
 }

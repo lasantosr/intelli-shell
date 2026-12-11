@@ -11,7 +11,7 @@ use super::{RusqliteBinder, SqliteStorage, queries::*};
 use crate::{
     config::SearchCommandTuning,
     errors::{Result, UserFacingError},
-    model::{Command, SOURCE_TLDR, SearchCommandsFilter},
+    model::{Command, SOURCE_TLDR, SearchCommandsFilter, TargetScope},
 };
 
 impl SqliteStorage {
@@ -19,6 +19,9 @@ impl SqliteStorage {
     /// the schema of the main tables.
     #[instrument(skip_all)]
     pub async fn setup_workspace_storage(&self) -> Result<()> {
+        if self.workspace_tables_loaded.load(AtomicOrdering::SeqCst) {
+            return Ok(());
+        }
         tracing::trace!("Creating workspace-specific tables");
         self.client
             .conn_mut(|conn| {
@@ -132,6 +135,23 @@ impl SqliteStorage {
             .await
     }
 
+    /// Clears any loaded workspace-specific commands and completions from the temporary tables
+    #[instrument(skip_all)]
+    pub async fn clear_workspace_storage(&self) -> Result<()> {
+        if !self.workspace_tables_loaded.load(AtomicOrdering::SeqCst) {
+            return Ok(());
+        }
+        self.client
+            .conn_mut(|conn| {
+                let tx = conn.transaction()?;
+                let _ = tx.execute("DELETE FROM temp.workspace_command", []);
+                let _ = tx.execute("DELETE FROM temp.workspace_variable_completion", []);
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Determines if the storage is empty, i.e., if there are no commands in the database
     #[instrument(skip_all)]
     pub async fn is_empty(&self) -> Result<bool> {
@@ -184,6 +204,7 @@ impl SqliteStorage {
         filter: SearchCommandsFilter,
         working_path: impl Into<String>,
         tuning: &SearchCommandTuning,
+        target_scope: &TargetScope,
     ) -> Result<(Vec<Command>, bool)> {
         let workspace_tables_loaded = self.workspace_tables_loaded.load(AtomicOrdering::SeqCst);
         let cleaned_filter = filter.cleaned();
@@ -193,7 +214,13 @@ impl SqliteStorage {
             .map(|q| q.build_rusqlite(SqliteQueryBuilder));
 
         // Build the commands query when no alias is matched
-        let query = query_find_commands(cleaned_filter, working_path, tuning, workspace_tables_loaded)?;
+        let query = query_find_commands(
+            cleaned_filter,
+            working_path,
+            tuning,
+            workspace_tables_loaded,
+            target_scope,
+        )?;
         let query_trace = if tracing::enabled!(tracing::Level::TRACE) {
             query.to_string(SqliteQueryBuilder)
         } else {
@@ -359,23 +386,25 @@ impl SqliteStorage {
             .await
     }
 
-    /// Increments the usage of a command
+    /// Increments the usage of a command for a target execution scope
     #[instrument(skip_all)]
     pub async fn increment_command_usage(
         &self,
         command_id: Uuid,
         path: impl AsRef<str> + Send + 'static,
+        target_scope: &TargetScope,
     ) -> Result<i32> {
+        let storage_key = target_scope.as_storage_key();
         self.client
             .conn_mut(move |conn| {
                 let query = r#"
-                    INSERT INTO command_usage (command_id, path, usage_count)
-                    VALUES (?1, ?2, 1)
-                    ON CONFLICT(command_id, path) DO UPDATE SET
+                    INSERT INTO command_usage (command_id, path, usage_count, scope)
+                    VALUES (?1, ?2, 1, ?3)
+                    ON CONFLICT(command_id, path, scope) DO UPDATE SET
                         usage_count = usage_count + 1
                     RETURNING usage_count;"#;
                 tracing::trace!("Incrementing command usage:\n{query}");
-                Ok(conn.query_row(query, (&command_id, &path.as_ref()), |r| r.get(0))?)
+                Ok(conn.query_row(query, (&command_id, &path.as_ref(), &storage_key), |r| r.get(0))?)
             })
             .await
     }
@@ -718,7 +747,12 @@ mod tests {
         let storage = setup_ranking_storage().await;
         let filter = SearchCommandsFilter::default();
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 10, "Expected all sample commands");
@@ -732,7 +766,12 @@ mod tests {
             ..Default::default()
         };
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 2);
@@ -743,7 +782,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_no_match, _) = storage
-            .find_commands(filter_no_match, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_no_match,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert!(commands_no_match.is_empty());
@@ -757,7 +801,12 @@ mod tests {
             ..Default::default()
         };
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 3);
@@ -772,7 +821,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_single_tag, _) = storage
-            .find_commands(filter_single_tag, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_single_tag,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands_single_tag.len(), 5);
@@ -782,7 +836,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_multiple_tags, _) = storage
-            .find_commands(filter_multiple_tags, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_multiple_tags,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands_multiple_tags.len(), 1);
@@ -792,7 +851,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_empty_tags, _) = storage
-            .find_commands(filter_empty_tags, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_empty_tags,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands_empty_tags.len(), 10);
@@ -815,7 +879,7 @@ mod tests {
                 ..Default::default()
             };
             let (commands, alias_match) = storage
-                .find_commands(filter, "", &SearchCommandTuning::default())
+                .find_commands(filter, "", &SearchCommandTuning::default(), &TargetScope::Local)
                 .await
                 .unwrap();
             assert!(alias_match, "Expected alias match for mode {mode:?}");
@@ -836,7 +900,12 @@ mod tests {
             ..Default::default()
         };
         let (user_commands, alias_match) = storage
-            .find_commands(user_only_filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                user_only_filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await?;
         assert!(!alias_match);
         assert!(user_commands.iter().all(|command| command.category == CATEGORY_USER));
@@ -847,7 +916,12 @@ mod tests {
             ..Default::default()
         };
         let (tagged_commands, alias_match) = storage
-            .find_commands(tag_filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                tag_filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await?;
         assert!(!alias_match);
         assert!(tagged_commands.is_empty());
@@ -858,7 +932,12 @@ mod tests {
             ..Default::default()
         };
         let (gco_commands, alias_match) = storage
-            .find_commands(user_gco_filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                user_gco_filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await?;
         assert!(alias_match);
         assert_eq!(gco_commands.len(), 1);
@@ -870,7 +949,12 @@ mod tests {
             ..Default::default()
         };
         let (_tagged_gco_commands, alias_match) = storage
-            .find_commands(tag_gco_filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                tag_gco_filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await?;
         assert!(!alias_match);
 
@@ -880,7 +964,12 @@ mod tests {
             ..Default::default()
         };
         let (tagged_checkout_commands, alias_match) = storage
-            .find_commands(tag_checkout_filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                tag_checkout_filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await?;
         assert!(!alias_match);
         assert!(!tagged_checkout_commands.is_empty());
@@ -897,7 +986,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_token_match, _) = storage
-            .find_commands(filter_token_match, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_token_match,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands_token_match.len(), 2);
@@ -910,7 +1004,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_no_match, _) = storage
-            .find_commands(filter_no_match, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_no_match,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert!(commands_no_match.is_empty());
@@ -926,7 +1025,12 @@ mod tests {
             ..Default::default()
         };
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 2);
@@ -944,7 +1048,12 @@ mod tests {
             ..Default::default()
         };
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 2);
@@ -958,7 +1067,12 @@ mod tests {
         };
         assert!(matches!(
             storage
-                .find_commands(filter_invalid, "/some/path", &SearchCommandTuning::default())
+                .find_commands(
+                    filter_invalid,
+                    "/some/path",
+                    &SearchCommandTuning::default(),
+                    &TargetScope::Local
+                )
                 .await,
             Err(AppError::UserFacing(UserFacingError::InvalidRegex))
         ));
@@ -974,7 +1088,12 @@ mod tests {
             ..Default::default()
         };
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 2);
@@ -988,7 +1107,12 @@ mod tests {
         };
         assert!(matches!(
             storage
-                .find_commands(filter_empty_fuzzy, "/some/path", &SearchCommandTuning::default())
+                .find_commands(
+                    filter_empty_fuzzy,
+                    "/some/path",
+                    &SearchCommandTuning::default(),
+                    &TargetScope::Local
+                )
                 .await,
             Err(AppError::UserFacing(UserFacingError::InvalidFuzzy))
         ));
@@ -1008,7 +1132,10 @@ mod tests {
                     search_mode: SearchMode::Auto,
                     ..Default::default()
                 };
-                storage.find_commands(filter, path, &default_tuning).await.unwrap()
+                storage
+                    .find_commands(filter, path, &default_tuning, &TargetScope::Local)
+                    .await
+                    .unwrap()
             }
         };
 
@@ -1074,6 +1201,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_find_commands_windows_path_relevance_ranking() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        let default_tuning = SearchCommandTuning::default();
+        let remote_scope = TargetScope::ssh("alice@win-server:22").unwrap();
+        let current_path = r"C:\Users\alice\project\api";
+
+        // Commands with identical text/usage but different Windows path relationships
+        let cmd_unrelated = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "win-task unrelated"),
+                [(r"D:\other\dir", 1)],
+                &remote_scope,
+            )
+            .await;
+        let cmd_sibling = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "win-task sibling"),
+                [(r"C:\Users\alice\project\api2", 1)],
+                &remote_scope,
+            )
+            .await;
+        let cmd_descendant = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "win-task descendant"),
+                [(r"C:\Users\alice\project\api\db", 1)],
+                &remote_scope,
+            )
+            .await;
+        let cmd_ancestor = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "win-task ancestor"),
+                [(r"C:\Users\alice\project", 1)],
+                &remote_scope,
+            )
+            .await;
+        let cmd_exact = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "win-task exact"),
+                [(current_path, 1)],
+                &remote_scope,
+            )
+            .await;
+
+        let filter = SearchCommandsFilter {
+            search_term: Some("win-task".to_string()),
+            search_mode: SearchMode::Auto,
+            ..Default::default()
+        };
+        let (results, _) = storage
+            .find_commands(filter, current_path, &default_tuning, &remote_scope)
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 5);
+        assert_eq!(results[0].id, cmd_exact.id);
+        assert_eq!(results[1].id, cmd_ancestor.id);
+        assert_eq!(results[2].id, cmd_descendant.id);
+        // Sibling prefix `api2` and unrelated `D:\other\dir` must both rank below descendant
+        let trailing_ids = [results[3].id, results[4].id];
+        assert!(trailing_ids.contains(&cmd_sibling.id));
+        assert!(trailing_ids.contains(&cmd_unrelated.id));
+
+        // Drive root (`C:\`) must match as an ancestor of `C:\Users\alice`, while `D:\` must not,
+        // and LIKE wildcards (`_`, `%`) in paths must be matched literally.
+        let cmd_drive_root = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "root-task drive-c"),
+                [(r"C:\", 1)],
+                &remote_scope,
+            )
+            .await;
+        let cmd_wildcard_mismatch = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "root-task wildcard"),
+                [(r"C:\Users\a_ice", 1)],
+                &remote_scope,
+            )
+            .await;
+        let root_filter = SearchCommandsFilter {
+            search_term: Some("root-task".to_string()),
+            search_mode: SearchMode::Auto,
+            ..Default::default()
+        };
+        let (root_results, _) = storage
+            .find_commands(root_filter, r"C:\Users\alice\repo", &default_tuning, &remote_scope)
+            .await
+            .unwrap();
+        assert_eq!(root_results.len(), 2);
+        assert_eq!(root_results[0].id, cmd_drive_root.id);
+        assert_eq!(root_results[1].id, cmd_wildcard_mismatch.id);
+    }
+
+    #[tokio::test]
+    async fn test_find_commands_ranking_scope_isolation() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        let default_tuning = SearchCommandTuning::default();
+        let remote_scope = TargetScope::ssh("user@prod-server:22").unwrap();
+
+        // Create two commands with the same prefix / search term
+        let cmd_local_favorite = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "deploy staging"),
+                [("/app", 100)],
+                &TargetScope::Local,
+            )
+            .await;
+
+        let cmd_remote_favorite = storage
+            .setup_command_with_scope(
+                Command::new(CATEGORY_USER, SOURCE_USER, "deploy production"),
+                [("/app", 100)],
+                &remote_scope,
+            )
+            .await;
+
+        // When searching in Local scope, "deploy staging" should rank top
+        let filter = SearchCommandsFilter {
+            search_term: Some("deploy".to_string()),
+            search_mode: SearchMode::Auto,
+            ..Default::default()
+        };
+        let (local_results, _) = storage
+            .find_commands(filter.clone(), "/app", &default_tuning, &TargetScope::Local)
+            .await
+            .unwrap();
+        assert_eq!(local_results[0].id, cmd_local_favorite.id);
+
+        // When searching in Remote scope, "deploy production" should rank top
+        let (remote_results, _) = storage
+            .find_commands(filter, "/app", &default_tuning, &remote_scope)
+            .await
+            .unwrap();
+        assert_eq!(remote_results[0].id, cmd_remote_favorite.id);
+    }
+
+    #[tokio::test]
     async fn test_find_commands_search_mode_auto_hastag_only() {
         let storage = setup_ranking_storage().await;
 
@@ -1086,7 +1349,12 @@ mod tests {
         };
 
         let res = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await;
         assert!(res.is_ok(), "Expected a success response, got: {res:?}")
     }
@@ -1116,6 +1384,7 @@ mod tests {
                 SearchCommandsFilter::default(),
                 "/some/path",
                 &SearchCommandTuning::default(),
+                &TargetScope::Local,
             )
             .await
             .unwrap();
@@ -1141,7 +1410,12 @@ mod tests {
         };
 
         let (commands, _) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(commands.len(), 6, "Expected 6 git commands including workspace");
@@ -1173,7 +1447,12 @@ mod tests {
         };
 
         let (commands, alias_match) = storage
-            .find_commands(filter, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert!(alias_match);
@@ -1196,7 +1475,12 @@ mod tests {
             ..Default::default()
         };
         let (commands_gco, alias_match) = storage
-            .find_commands(filter_gco, "/some/path", &SearchCommandTuning::default())
+            .find_commands(
+                filter_gco,
+                "/some/path",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert!(alias_match);
@@ -1240,7 +1524,12 @@ mod tests {
         assert_eq!(removed, 2, "Should remove both tldr commands");
 
         let (remaining, _) = storage
-            .find_commands(SearchCommandsFilter::default(), "", &SearchCommandTuning::default())
+            .find_commands(
+                SearchCommandsFilter::default(),
+                "",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         assert_eq!(remaining.len(), 1, "Only user command should remain");
@@ -1255,7 +1544,12 @@ mod tests {
         assert_eq!(removed_git, 1, "Should remove one tldr command in 'git' category");
 
         let (remaining, _) = storage
-            .find_commands(SearchCommandsFilter::default(), "", &SearchCommandTuning::default())
+            .find_commands(
+                SearchCommandsFilter::default(),
+                "",
+                &SearchCommandTuning::default(),
+                &TargetScope::Local,
+            )
             .await
             .unwrap();
         let remaining_cmds: Vec<_> = remaining.iter().map(|c| &c.cmd).collect();
@@ -1351,12 +1645,78 @@ mod tests {
             .await;
 
         // Insert
-        let count = storage.increment_command_usage(command.id, "/path").await.unwrap();
+        let count = storage
+            .increment_command_usage(command.id, "/path", &TargetScope::Local)
+            .await
+            .unwrap();
         assert_eq!(count, 1);
 
         // Update
-        let count = storage.increment_command_usage(command.id, "/some/path").await.unwrap();
+        let count = storage
+            .increment_command_usage(command.id, "/some/path", &TargetScope::Local)
+            .await
+            .unwrap();
         assert_eq!(count, 101);
+    }
+
+    #[tokio::test]
+    async fn test_increment_command_usage_scope_isolation() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        let cmd = Command::new(CATEGORY_USER, SOURCE_USER, "git status");
+        let cmd = storage.insert_command(cmd).await.unwrap();
+
+        let path = "/app";
+        let scope_remote = TargetScope::ssh("user@remote").unwrap();
+
+        // Increment locally
+        let count_local_1 = storage
+            .increment_command_usage(cmd.id, path, &TargetScope::Local)
+            .await
+            .unwrap();
+        assert_eq!(count_local_1, 1);
+
+        let count_local_2 = storage
+            .increment_command_usage(cmd.id, path, &TargetScope::Local)
+            .await
+            .unwrap();
+        assert_eq!(count_local_2, 2);
+
+        // Increment on remote host in the same path: should start at 1, NOT increment local row
+        let count_remote_1 = storage
+            .increment_command_usage(cmd.id, path, &scope_remote)
+            .await
+            .unwrap();
+        assert_eq!(count_remote_1, 1);
+
+        let count_remote_2 = storage
+            .increment_command_usage(cmd.id, path, &scope_remote)
+            .await
+            .unwrap();
+        assert_eq!(count_remote_2, 2);
+
+        // Local usage should still be 2 when incremented again to 3
+        let count_local_3 = storage
+            .increment_command_usage(cmd.id, path, &TargetScope::Local)
+            .await
+            .unwrap();
+        assert_eq!(count_local_3, 3);
+
+        // Verify distinct records exist for each scope
+        let rows: Vec<(i32, String)> = storage
+            .client
+            .conn(move |conn| {
+                let mut stmt =
+                    conn.prepare("SELECT usage_count, scope FROM command_usage WHERE command_id = ?1 ORDER BY scope")?;
+                let rows = stmt
+                    .query_map([&cmd.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], (3, "local".to_string()));
+        assert_eq!(rows[1], (2, scope_remote.as_storage_key()));
     }
 
     #[tokio::test]
@@ -1496,17 +1856,27 @@ mod tests {
             command: Command,
             usage: impl IntoIterator<Item = (&str, i32)> + Send + 'static,
         ) -> Command {
+            self.setup_command_with_scope(command, usage, &TargetScope::Local).await
+        }
+
+        async fn setup_command_with_scope(
+            &self,
+            command: Command,
+            usage: impl IntoIterator<Item = (&str, i32)> + Send + 'static,
+            target_scope: &TargetScope,
+        ) -> Command {
             let command = self.insert_command(command).await.unwrap();
+            let storage_key = target_scope.as_storage_key();
             self.client
                 .conn_mut(move |conn| {
                     for (path, usage_count) in usage {
                         conn.execute(
                             r#"
-                        INSERT INTO command_usage (command_id, path, usage_count)
-                        VALUES (?1, ?2, ?3)
-                        ON CONFLICT(command_id, path) DO UPDATE SET
+                        INSERT INTO command_usage (command_id, path, usage_count, scope)
+                        VALUES (?1, ?2, ?3, ?4)
+                        ON CONFLICT(command_id, path, scope) DO UPDATE SET
                             usage_count = excluded.usage_count"#,
-                            (&command.id, path, usage_count),
+                            (&command.id, path, usage_count, &storage_key),
                         )?;
                     }
                     Ok(command)

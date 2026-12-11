@@ -8,8 +8,8 @@ This section will guide you through all the available options to help you make I
 
 ## The Configuration File
 
-All settings related to the application's behavior, appearance, hotkeys, and search algorithms are stored in a file named
-`config.toml`.
+All settings related to the application's behavior, appearance, hotkeys, and search algorithms are stored in a file
+named `config.toml`.
 
 ### Configuration File Location
 
@@ -27,8 +27,9 @@ If the environment variable is not set, IntelliShell falls back to searching in 
 > with `intelli-shell config --path`.
 
 If no configuration file is found, IntelliShell will use its built-in default settings. To get started with
-customization, you can copy a section from the [default configuration file](https://github.com/lasantosr/intelli-shell/blob/v3.5.0/default_config.toml)
-and modify it to your liking. Any setting you don't explicitly define will automatically use its default value.
+customization, you can copy a section from the
+[default configuration file](https://github.com/lasantosr/intelli-shell/blob/v3.5.0/default_config.toml) and modify it
+to your liking. Any setting you don't explicitly define will automatically use its default value.
 
 ### Configuration Topics
 
@@ -38,7 +39,7 @@ This section is broken down into the following chapters:
   including data directory, Gist integration, and logging
 
 - **[Shell Hotkeys](./hotkeys.md)**: Configure the keyboard shortcuts used to launch IntelliShell actions directly from
-  your shell command line
+  your shell command line or remote REPL session
 
 - **[Key Bindings](./keybindings.md)**: Learn how to customize the keyboard shortcuts used to navigate and interact with
   the TUI
@@ -47,6 +48,9 @@ This section is broken down into the following chapters:
 
 - **[Search Tuning](./search_tuning.md)**: An advanced guide to modifying the ranking algorithms that determine how
   commands and variable suggestions are sorted
+
+- **[Remote](./remote.md)**: Configure prompt templates, indicator symbols, and dynamic background telemetry
+  for interactive remote REPL sessions.
 
 - **[AI Integration](./ai.md)**: Learn how to connect IntelliShell to AI providers like OpenAI or local Ollama models.
   This chapter covers setting up API keys, choosing models, and customizing prompts to power features like command

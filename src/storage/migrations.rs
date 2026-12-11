@@ -289,6 +289,67 @@ const MIGRATION_SLICE: &[M<'_>] = &[
         );
         "#,
     ),
+    // Migration 8: Add scope column to variable_value, variable_value_usage, and command_usage
+    M::up(
+        r#"
+        -- 1. Recreate variable_value with UNIQUE(flat_root_cmd, flat_variable, value, scope)
+        CREATE TABLE variable_value_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            flat_root_cmd TEXT NOT NULL,
+            flat_variable TEXT NOT NULL,
+            value TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            UNIQUE(flat_root_cmd, flat_variable, value, scope)
+        );
+        INSERT INTO variable_value_new (id, flat_root_cmd, flat_variable, value, scope)
+            SELECT id, flat_root_cmd, flat_variable, value, 'local' FROM variable_value;
+
+        -- 2. Recreate variable_value_usage referencing variable_value_new(id)
+        CREATE TABLE variable_value_usage_new (
+            value_id INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            context_json TEXT NOT NULL DEFAULT '{}',
+            usage_count INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (value_id, path, context_json),
+            FOREIGN KEY (value_id) REFERENCES variable_value_new(id) ON DELETE CASCADE
+        );
+        INSERT INTO variable_value_usage_new (value_id, path, context_json, usage_count)
+            SELECT value_id, path, context_json, usage_count FROM variable_value_usage;
+
+        -- Drop old variable_value tables and rename new ones
+        DROP TABLE variable_value_usage;
+        DROP TABLE variable_value;
+        ALTER TABLE variable_value_new RENAME TO variable_value;
+        ALTER TABLE variable_value_usage_new RENAME TO variable_value_usage;
+
+        -- 3. Recreate command_usage with PRIMARY KEY (command_id, path, scope)
+        CREATE TABLE command_usage_new (
+            command_id BLOB NOT NULL,
+            path TEXT NOT NULL,
+            usage_count INTEGER NOT NULL DEFAULT 1,
+            scope TEXT NOT NULL,
+            PRIMARY KEY (command_id, path, scope),
+            FOREIGN KEY (command_id) REFERENCES command(id) ON DELETE CASCADE
+        );
+        INSERT INTO command_usage_new (command_id, path, usage_count, scope)
+            SELECT command_id, path, usage_count, 'local' FROM command_usage;
+        DROP TABLE command_usage;
+        ALTER TABLE command_usage_new RENAME TO command_usage;
+
+        -- Composite indexes matching ranking join and filter predicates
+        CREATE INDEX IF NOT EXISTS idx_variable_value_search ON variable_value(flat_root_cmd, scope, flat_variable);
+        CREATE INDEX IF NOT EXISTS idx_command_usage_command_scope ON command_usage(command_id, scope);
+
+        -- Drop redundant single-column indexes covered by primary keys or new composite indexes
+        DROP INDEX IF EXISTS idx_command_usage_command_id;
+        DROP INDEX IF EXISTS idx_variable_usage_value_id;
+
+        -- Drop unused indexes (path/context_json are evaluated in expressions, never filtered directly)
+        DROP INDEX IF EXISTS idx_command_usage_path;
+        DROP INDEX IF EXISTS idx_variable_usage_path;
+        DROP INDEX IF EXISTS idx_variable_usage_context;
+        "#,
+    ),
 ];
 
 #[cfg(test)]
@@ -304,5 +365,111 @@ mod tests {
 
         // Apply migrations
         MIGRATIONS.to_latest(&mut conn)
+    }
+
+    #[test]
+    fn test_migration_8_with_preexisting_data() -> rusqlite::Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "on")?;
+
+        // Apply migrations up to Migration 7 (including workspace_trust)
+        let migrations_up_to_7 = Migrations::from_slice(&MIGRATION_SLICE[..7]);
+        migrations_up_to_7.to_latest(&mut conn).unwrap();
+
+        // Insert legacy data into command, command_usage, variable_value, variable_value_usage, workspace_trust
+        let cmd_id = [1u8; 16];
+        conn.execute(
+            "INSERT INTO command (id, category, source, cmd, flat_cmd) VALUES (?1, 'user', 'user', 'echo hi', 'echo \
+             hi')",
+            [&cmd_id[..]],
+        )?;
+        conn.execute(
+            "INSERT INTO command_usage (command_id, path, usage_count) VALUES (?1, '/app', 5)",
+            [&cmd_id[..]],
+        )?;
+        conn.execute(
+            "INSERT INTO variable_value (flat_root_cmd, flat_variable, value) VALUES ('docker', 'container', \
+             'postgres')",
+            [],
+        )?;
+        let val_id: i64 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO variable_value_usage (value_id, path, context_json, usage_count) VALUES (?1, '/app', '{}', 3)",
+            [val_id],
+        )?;
+        conn.execute(
+            "INSERT INTO workspace_trust (path, kind) VALUES ('/app', 'folder_allow')",
+            [],
+        )?;
+
+        // Apply migration 8
+        MIGRATIONS.to_latest(&mut conn).unwrap();
+
+        // Verify data was migrated with scope = 'local'
+        let vv: (i64, String, String, String, String) = conn.query_row(
+            "SELECT id, flat_root_cmd, flat_variable, value, scope FROM variable_value WHERE id = ?1",
+            [val_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        assert_eq!(
+            vv,
+            (
+                val_id,
+                "docker".into(),
+                "container".into(),
+                "postgres".into(),
+                "local".into()
+            )
+        );
+
+        let cu: (Vec<u8>, String, i32, String) = conn.query_row(
+            "SELECT command_id, path, usage_count, scope FROM command_usage WHERE command_id = ?1",
+            [&cmd_id[..]],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!(cu, (cmd_id.to_vec(), "/app".into(), 5, "local".into()));
+
+        let vvu: (i64, String, i32) = conn.query_row(
+            "SELECT value_id, path, usage_count FROM variable_value_usage WHERE value_id = ?1",
+            [val_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(vvu, (val_id, "/app".into(), 3));
+
+        // Verify new scope insertion works alongside local without constraint violation
+        conn.execute(
+            "INSERT INTO variable_value (flat_root_cmd, flat_variable, value, scope) VALUES ('docker', 'container', \
+             'postgres', 'ssh://serverA')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO command_usage (command_id, path, usage_count, scope) VALUES (?1, '/app', 1, 'ssh://serverA')",
+            [&cmd_id[..]],
+        )?;
+
+        // Verify foreign key integrity passes
+        let fk_violations: Vec<String> = conn
+            .prepare("PRAGMA foreign_key_check;")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            fk_violations.is_empty(),
+            "Foreign key violations found: {fk_violations:?}"
+        );
+
+        // Verify explicit indexes on migrated tables match expectations
+        let indexes: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('command_usage', \
+                 'variable_value', 'variable_value_usage') AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            indexes,
+            vec!["idx_command_usage_command_scope", "idx_variable_value_search"]
+        );
+
+        Ok(())
     }
 }

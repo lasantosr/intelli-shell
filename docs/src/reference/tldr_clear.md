@@ -17,7 +17,8 @@ intelli-shell tldr clear [CATEGORY]
   
   If this argument is omitted, **all** `tldr` commands from all categories will be removed.
 
-  For a list of official categories, see the [tldr pages repository](https://github.com/tldr-pages/tldr/tree/main/pages).
+  For a list of official categories, see the
+  [tldr pages repository](https://github.com/tldr-pages/tldr/tree/main/pages).
 
 ## Examples
 

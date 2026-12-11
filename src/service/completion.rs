@@ -1,12 +1,14 @@
+use std::{collections::BTreeMap, sync::Arc};
+
 use lazy_regex::{Lazy, Regex, lazy_regex};
 use tracing::instrument;
 use uuid::Uuid;
 
 use super::IntelliShellService;
 use crate::{
-    errors::{Result, UserFacingError},
+    errors::{AppError, Result, UserFacingError},
     model::VariableCompletion,
-    utils::{flatten_str, flatten_variable_name},
+    utils::{COMMAND_TIMEOUT, CommandExecutor, flatten_str, flatten_variable_name, resolve_completion_with_executor},
 };
 
 pub static FORBIDDEN_COMPLETION_ROOT_CMD_CHARS: Lazy<Regex> = lazy_regex!(r"[^\w-]");
@@ -115,5 +117,75 @@ impl IntelliShellService {
         self.storage
             .delete_variable_completion_by_key(flat_root_cmd, flat_variable_name)
             .await
+    }
+
+    /// Resolves a variable completion's provider command against the active execution target.
+    #[instrument(skip_all)]
+    pub async fn resolve_completion(
+        &self,
+        completion: &VariableCompletion,
+        context: Option<Arc<BTreeMap<String, String>>>,
+    ) -> std::result::Result<Vec<String>, String> {
+        let executor = self.command_executor();
+        resolve_completion_with_executor(completion, context, Some(&executor)).await
+    }
+
+    /// Builds a target-aware [`CommandExecutor`] backed by [`Self::execute_command_stdout`].
+    pub(crate) fn command_executor(&self) -> CommandExecutor {
+        let service = self.clone();
+        Arc::new(move |cmd: String| {
+            let service = service.clone();
+            Box::pin(async move {
+                match tokio::time::timeout(COMMAND_TIMEOUT, service.execute_command_stdout(&cmd)).await {
+                    Err(_) => Err(String::from("Timeout executing command provider")),
+                    Ok(Ok(stdout)) => Ok(stdout),
+                    Ok(Err(err)) => Err(match err {
+                        AppError::UserFacing(u) => u.to_string(),
+                        AppError::Unexpected(r) => format!("{r}"),
+                    }),
+                }
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::{
+        config::{AiConfig, SearchTuning},
+        remote::{RemoteContext, testing::RecordingExecutor},
+        storage::SqliteStorage,
+    };
+
+    #[tokio::test]
+    async fn test_resolve_completion_routes_through_remote_target() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        let service = IntelliShellService::new(
+            storage,
+            SearchTuning::default(),
+            AiConfig {
+                enabled: false,
+                models: Default::default(),
+                catalog: Default::default(),
+                prompts: Default::default(),
+            },
+            PathBuf::from("/tmp"),
+            false,
+        );
+        let executor = Arc::new(RecordingExecutor::new().with_default_output("alpha\nbeta\n"));
+        let ctx = RemoteContext::try_new("user@box:22", executor.clone()).unwrap();
+        let remote_service = service.with_remote_context(Some(ctx));
+
+        let completion = VariableCompletion::new("local", "", "env", "remote-only-cmd --list");
+        let suggestions = remote_service.resolve_completion(&completion, None).await.unwrap();
+
+        assert_eq!(suggestions, vec!["alpha", "beta"]);
+        assert_eq!(
+            executor.recorded_commands().await,
+            vec!["sh -c 'remote-only-cmd --list'"]
+        );
     }
 }

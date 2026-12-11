@@ -6,8 +6,8 @@ By default, this command performs a non-interactive search and prints matching c
 interactive search TUI (the behavior of the <kbd>Ctrl</kbd>+<kbd>Space</kbd> hotkey), you must use the `-i` or
 `--interactive` flag.
 
->💡 **Tip**: Can't find what you're looking for? While in the interactive TUI, you can press <kbd>Ctrl</kbd>+<kbd>X</kbd>
-> with a natural language query to prompt AI for commands.
+> 💡 **Tip**: Can't find what you're looking for? While in the interactive TUI, you can press
+> <kbd>Ctrl</kbd>+<kbd>X</kbd> with a natural language query to prompt AI for commands.
 
 ## Usage
 
@@ -26,8 +26,8 @@ intelli-shell search [OPTIONS] [QUERY]
 
 - `-m, --mode <MODE>`
 
-  Specifies the search algorithm to use. See the "Advanced Search Syntax" section below for details on `auto` and `fuzzy`
-  modes.
+  Specifies the search algorithm to use. See the "Advanced Search Syntax" section below for details on `auto` and
+  `fuzzy` modes.
   - `auto`: Uses an internal algorithm to best match common search patterns
   - `fuzzy`: Finds commands that are similar to the query using special syntax
   - `regex`: Treats the query as a regular expression for complex pattern matching
@@ -65,24 +65,25 @@ In `auto` mode, you can exclude results containing a specific word by prefixing 
 
 - **Negated Term**: `!word`
   
-  Excludes commands that contain `word`. For example, `docker !test` will find commands matching "docker" but not "test".
+  Excludes commands that contain `word`. For example, `docker !test` will find commands matching "docker" but not
+  "test".
 
 ### Fuzzy Mode Syntax
 
 `fuzzy` mode provides a powerful syntax for fine-grained matching. All terms in a query are space-separated and treated
 as a logical AND, unless grouped by the `|` (OR) operator.
 
-| Syntax       | Match Type              | Description                                                                           |
-| :----------- | :---------------------- | :------------------------------------------------------------------------------------ |
-| `text`       | **Fuzzy**               | Characters must appear in order, but not necessarily consecutively                    |
-| `'text`      | **Exact**               | Must contain the exact substring `text`                                               |
-| `'text'`     | **Word**                | Must contain `text` as a whole word                                                   |
-| `^text`      | **Prefix**              | Must begin with the exact string `text`                                               |
-| `text$`      | **Suffix**              | Must end with the exact string `text`                                                 |
-| `!text`      | **Inverse**             | Must *not* contain the exact substring `text`                                         |
-| `!^text`     | **Inverse prefix**      | Must *not* start with the exact string `text`                                         |
-| `!text$`     | **Inverse suffix**      | Must *not* end with the exact string `text`                                           |
-| `\|`         | **OR operator**         | A space-separated `\|` character creates a logical OR group for the terms it connects |
+| Syntax   | Match Type         | Description                                                                          |
+| :------- | :----------------- | :----------------------------------------------------------------------------------- |
+| `text`   | **Fuzzy**          | Characters must appear in order, but not necessarily onsecutively                    |
+| `'text`  | **Exact**          | Must contain the exact substring text`                                               |
+| `'text'` | **Word**           | Must contain `text` as a whole ord                                                   |
+| `^text`  | **Prefix**         | Must begin with the exact string `text`                                              |
+| `text$`  | **Suffix**         | Must end with the exact string `text`                                                |
+| `!text`  | **Inverse**        | Must *not* contain the exact substring `text`                                        |
+| `!^text` | **Inverse prefix** | Must *not* start with the exact string `text`                                        |
+| `!text$` | **Inverse suffix** | Must *not* end with the exact string `text`                                          |
+| `\|`     | **OR operator**    | A space-separated `\|` character creates a logical OR group for the terms it connects|
 
 ## Examples
 

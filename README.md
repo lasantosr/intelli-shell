@@ -36,9 +36,9 @@ Windows.
 - **Workspace-Aware**: Automatically discovers and loads commands from your workspace's directory
 - **Import / Export**: Share your command library using files, HTTP endpoints, or even Gists
 - **TLDR Integration**: Fetch and import command examples from [tldr](https://github.com/tldr-pages/tldr) pages
+- **Remote REPL Session**: Work in remote environments over SSH with stateful command proxying and local TUI completions
 - **Flexible Interface**: Choose between a non-intrusive (inline) or an immersive (full-screen) TUI
 - **Visual Destructive Feedback**: Highlight potentially destructive commands (configurable via tags or custom regexes) to prevent accidental executions
-
 
 ## Quick Start
 

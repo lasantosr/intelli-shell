@@ -5,7 +5,7 @@ use super::IntelliShellService;
 use crate::{
     errors::{Result, UserFacingError},
     model::{CATEGORY_USER, CATEGORY_WORKSPACE, Command, SearchCommandsFilter, SearchMode},
-    utils::{extract_tags_and_cleaned_text, extract_tags_with_editing_and_cleaned_text, get_working_dir},
+    utils::{extract_tags_and_cleaned_text, extract_tags_with_editing_and_cleaned_text},
 };
 
 /// A Tag consist on the text, the amount of times it has been used and whether it was an exact match from the query
@@ -49,7 +49,7 @@ impl IntelliShellService {
     pub async fn increment_command_usage(&self, command_id: Uuid) -> Result<i32> {
         tracing::info!("Increasing usage for command '{command_id}'");
         self.storage
-            .increment_command_usage(command_id, get_working_dir())
+            .increment_command_usage(command_id, self.current_working_dir().to_string(), &self.target_scope())
             .await
     }
 
@@ -140,7 +140,12 @@ impl IntelliShellService {
 
         // Query the storage
         self.storage
-            .find_commands(filter, get_working_dir(), &self.tuning.commands)
+            .find_commands(
+                filter,
+                self.current_working_dir(),
+                &self.tuning.commands,
+                &self.target_scope(),
+            )
             .await
     }
 }

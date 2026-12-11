@@ -7,8 +7,8 @@ accelerates onboarding, and creates a more efficient development environment for
 
 ## Standardize Workflows within Workspaces
 
-Consistency is key in a team environment. The **workspace library** feature ensures that every developer is using the same
-tools in the same way.
+Consistency is key in a team environment. The **workspace library** feature ensures that every developer is using the
+same tools in the same way.
 
 - **Version-Controlled Scripts**: By committing the `.intellishell` file to your repository, you version-control your
   project's common tasks. When a build command changes, you update it in one place, and everyone gets the update
@@ -18,8 +18,9 @@ tools in the same way.
   IntelliShell is a perfect fit. You can configure your `devcontainer.json` to automatically install it, providing a
   seamless, out-of-the-box experience where every developer has immediate access to the project's command library.
 
-> 💡 The IntelliShell project itself uses a [`.intellishell`](https://github.com/lasantosr/intelli-shell/blob/main/.intellishell)
-> file to manage common development tasks like running tapes or creating a new release.
+> 💡 **Tip**: The IntelliShell project itself uses a
+> [`.intellishell`](https://github.com/lasantosr/intelli-shell/blob/main/.intellishell) file to manage common
+> development tasks like running tapes or creating a new release.
 
 ## Centralize and Share Knowledge
 

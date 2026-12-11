@@ -214,12 +214,8 @@ if [ "${INTELLI_SKIP_PROFILE:-0}" = "0" ]; then
       if [ "$shell_type" = "fish" ]; then
         printf '\n# IntelliShell\n' >> "$profile_file"
         printf 'set -gx INTELLI_HOME "%s"\n' "$INTELLI_HOME" >> "$profile_file"
-        printf '# set -gx INTELLI_SEARCH_HOTKEY ctrl-space\n' >> "$profile_file"
-        printf '# set -gx INTELLI_VARIABLE_HOTKEY ctrl-l\n' >> "$profile_file"
-        printf '# set -gx INTELLI_BOOKMARK_HOTKEY ctrl-b\n' >> "$profile_file"
-        printf '# set -gx INTELLI_FIX_HOTKEY ctrl-x\n' >> "$profile_file"
-        printf '# set -gx INTELLI_SKIP_ESC_BIND 0\n' >> "$profile_file"
         printf '# alias is="intelli-shell"\n' >> "$profile_file"
+        printf '# alias issh="intelli-shell ssh"\n' >> "$profile_file"
         printf 'fish_add_path "$INTELLI_HOME/bin"\n' >> "$profile_file"
         printf 'intelli-shell init fish | source\n' >> "$profile_file"
       elif [ "$shell_type" = "nushell" ]; then
@@ -233,11 +229,8 @@ if [ "${INTELLI_SKIP_PROFILE:-0}" = "0" ]; then
             printf '$env.PATH = ($env.PATH | prepend "%s/bin")\n' "$INTELLI_HOME" >> "$profile_file"
             ;;
         esac
-        printf '# $env.INTELLI_SEARCH_HOTKEY = "control space"\n' >> "$profile_file"
-        printf '# $env.INTELLI_VARIABLE_HOTKEY = "control char_l"\n' >> "$profile_file"
-        printf '# $env.INTELLI_BOOKMARK_HOTKEY = "control char_b"\n' >> "$profile_file"
-        printf '# $env.INTELLI_FIX_HOTKEY = "control char_x"\n' >> "$profile_file"
         printf '# alias is = intelli-shell\n' >> "$profile_file"
+        printf '# alias issh = intelli-shell ssh\n' >> "$profile_file"
         printf 'mkdir ($nu.data-dir | path join "vendor/autoload")\n' >> "$profile_file"
         printf 'intelli-shell init nushell | save -f ($nu.data-dir | path join "vendor/autoload/intelli-shell.nu")\n' >> "$profile_file"
       elif [ "$shell_type" = "powershell" ]; then
@@ -245,45 +238,31 @@ if [ "${INTELLI_SKIP_PROFILE:-0}" = "0" ]; then
           MSYS*|MINGW*|CYGWIN*)
             printf '\r\n# IntelliShell\r\n' >> "$profile_file"
             printf '$env:INTELLI_HOME = "%s"\r\n' "$INTELLI_HOME_WIN" >> "$profile_file"
-            printf '# $env:INTELLI_SEARCH_HOTKEY = "Ctrl+Spacebar"\r\n' >> "$profile_file"
-            printf '# $env:INTELLI_VARIABLE_HOTKEY = "Ctrl+l"\r\n' >> "$profile_file"
-            printf '# $env:INTELLI_BOOKMARK_HOTKEY = "Ctrl+b"\r\n' >> "$profile_file"
-            printf '# $env:INTELLI_FIX_HOTKEY = "Ctrl+x"\r\n' >> "$profile_file"
             printf '# Set-Alias -Name "is" -Value "intelli-shell"\r\n' >> "$profile_file"
+            printf '# function issh { intelli-shell ssh $args }\r\n' >> "$profile_file"
             printf 'intelli-shell.exe init powershell | Out-String | Invoke-Expression\r\n' >> "$profile_file"
             ;;
           *)
             printf '\n# IntelliShell\n' >> "$profile_file"
             printf '$env:INTELLI_HOME = "%s"\n' "$INTELLI_HOME" >> "$profile_file"
             printf '$env:PATH = "%s/bin:" + $env:PATH\n' "$INTELLI_HOME" >> "$profile_file"
-            printf '# $env:INTELLI_SEARCH_HOTKEY = "Ctrl+Spacebar"\n' >> "$profile_file"
-            printf '# $env:INTELLI_VARIABLE_HOTKEY = "Ctrl+l"\n' >> "$profile_file"
-            printf '# $env:INTELLI_BOOKMARK_HOTKEY = "Ctrl+b"\n' >> "$profile_file"
-            printf '# $env:INTELLI_FIX_HOTKEY = "Ctrl+x"\n' >> "$profile_file"
             printf '# Set-Alias -Name "is" -Value "intelli-shell"\n' >> "$profile_file"
+            printf '# function issh { intelli-shell ssh $args }\n' >> "$profile_file"
             printf 'intelli-shell init powershell | Out-String | Invoke-Expression\n' >> "$profile_file"
             ;;
         esac
       elif [ "$shell_type" = "zsh" ]; then
         printf '\n# IntelliShell\n' >> "$profile_file"
         printf 'export INTELLI_HOME="%s"\n' "$INTELLI_HOME" >> "$profile_file"
-        printf "# export INTELLI_SEARCH_HOTKEY='^@'\n" >> "$profile_file"
-        printf "# export INTELLI_VARIABLE_HOTKEY='^l'\n" >> "$profile_file"
-        printf "# export INTELLI_BOOKMARK_HOTKEY='^b'\n" >> "$profile_file"
-        printf "# export INTELLI_FIX_HOTKEY='^x'\n" >> "$profile_file"
-        printf '# export INTELLI_SKIP_ESC_BIND=0\n' >> "$profile_file"
         printf '# alias is="intelli-shell"\n' >> "$profile_file"
+        printf '# alias issh="intelli-shell ssh"\n' >> "$profile_file"
         printf 'export PATH="$INTELLI_HOME/bin:$PATH"\n' >> "$profile_file"
         printf 'eval "$(intelli-shell init zsh)"\n' >> "$profile_file"
       else # bash
         printf '\n# IntelliShell\n' >> "$profile_file"
         printf 'export INTELLI_HOME="%s"\n' "$INTELLI_HOME" >> "$profile_file"
-        printf '# export INTELLI_SEARCH_HOTKEY=\\\\C-@\n' >> "$profile_file"
-        printf '# export INTELLI_VARIABLE_HOTKEY=\\\\C-l\n' >> "$profile_file"
-        printf '# export INTELLI_BOOKMARK_HOTKEY=\\\\C-b\n' >> "$profile_file"
-        printf '# export INTELLI_FIX_HOTKEY=\\\\C-x\n' >> "$profile_file"
-        printf '# export INTELLI_SKIP_ESC_BIND=0\n' >> "$profile_file"
         printf '# alias is="intelli-shell"\n' >> "$profile_file"
+        printf '# alias issh="intelli-shell ssh"\n' >> "$profile_file"
         printf 'export PATH="$INTELLI_HOME/bin:$PATH"\n' >> "$profile_file"
         printf 'eval "$(intelli-shell init %s)"\n' "$shell_type" >> "$profile_file"
       fi

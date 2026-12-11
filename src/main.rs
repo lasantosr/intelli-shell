@@ -1,8 +1,7 @@
 use std::{
-    env, fs,
+    env,
     io::{self, IsTerminal, Write},
     panic::AssertUnwindSafe,
-    path::Path,
     process,
 };
 
@@ -10,23 +9,16 @@ use clap::CommandFactory;
 use color_eyre::{Result, eyre::Context};
 use intelli_shell::{
     app::App,
-    cli::{Cli, CliProcess, ConfigProcess, LogsProcess, Shell},
+    cli::{Cli, CliProcess, Shell},
     config::Config,
     errors::{self, AppError},
-    format_error, logging,
-    process::{OutputInfo, ProcessOutput},
+    logging,
+    process::{self as is_process, OutputInfo, ProcessOutput, write_file_output},
     service::IntelliShellService,
     storage::SqliteStorage,
-    utils::execute_shell_command_inherit,
+    utils::{execute_shell_command_inherit, should_use_color},
 };
 use tokio_util::sync::CancellationToken;
-
-// --- Shell Integration Constants ---
-const STATUS_DIRTY: &str = "DIRTY\n";
-const STATUS_CLEAN: &str = "CLEAN\n";
-const ACTION_EXECUTE: &str = "EXECUTE\n";
-const ACTION_EXECUTED: &str = "EXECUTED\n";
-const ACTION_REPLACE: &str = "REPLACE\n";
 
 // --- Init Script Constants ---
 const BASH_INIT: &str = include_str!("./_shell/intelli-shell.bash");
@@ -52,13 +44,25 @@ async fn main() -> Result<()> {
 
             // Create a cancellation token
             let cancellation_token = CancellationToken::new();
-            let ctrl_c_token = cancellation_token.clone();
+            let is_ssh_repl = {
+                #[cfg(feature = "remote")]
+                {
+                    matches!(args.process, CliProcess::Ssh(_))
+                }
+                #[cfg(not(feature = "remote"))]
+                {
+                    false
+                }
+            };
+            if !is_ssh_repl {
+                let ctrl_c_token = cancellation_token.clone();
 
-            // Link the cancellation token with the ctrl+c signal
-            tokio::spawn(async move {
-                tokio::signal::ctrl_c().await.ok();
-                ctrl_c_token.cancel();
-            });
+                // Link the cancellation token with the ctrl+c signal
+                tokio::spawn(async move {
+                    tokio::signal::ctrl_c().await.ok();
+                    ctrl_c_token.cancel();
+                });
+            }
 
             // Check for static processes before initialization, to avoid unnecessary overhead
             match args.process {
@@ -155,41 +159,13 @@ async fn main() -> Result<()> {
                     )
                     .await;
                 }
-                CliProcess::Config(ConfigProcess { path }) => {
-                    if path {
-                        println!("{}", stats.config_path.display());
-                    } else {
-                        if let Some(parent) = stats.config_path.parent() {
-                            fs::create_dir_all(parent)
-                                .wrap_err_with(|| format!("Failed to create config directory: {}", parent.display()))?;
-                        }
-                        edit::edit_file(&stats.config_path)
-                            .wrap_err_with(|| format!("Failed to open config file: {}", stats.config_path.display()))?;
-                    }
-                    return Ok(());
+                CliProcess::Config(conf) => {
+                    let output = is_process::execute_config(&conf, &config).await?;
+                    return handle_output(output, args.file_output, args.skip_execution, cancellation_token).await;
                 }
-                CliProcess::Logs(LogsProcess { path }) => {
-                    if path {
-                        println!("{}", logs_path.display());
-                    } else {
-                        match fs::read_to_string(&logs_path) {
-                            Ok(logs_content) if !logs_content.is_empty() => {
-                                println!("{logs_content}");
-                            }
-                            _ => {
-                                eprintln!(
-                                    "{}",
-                                    format_error!(
-                                        config.theme,
-                                        "No logs found on: {}\n\nMake sure logging is enabled in the config file: {}",
-                                        logs_path.display(),
-                                        stats.config_path.display()
-                                    )
-                                )
-                            }
-                        }
-                    }
-                    return Ok(());
+                CliProcess::Logs(logs) => {
+                    let output = is_process::execute_logs(&logs, &config, Some(&logs_path)).await?;
+                    return handle_output(output, args.file_output, args.skip_execution, cancellation_token).await;
                 }
                 _ => (),
             }
@@ -245,45 +221,7 @@ async fn handle_output(
 ) -> Result<()> {
     // --- Shell Integration ---
     if let Some(path_str) = &file_output_path {
-        let mut file_content = String::new();
-        match &output {
-            ProcessOutput::Execute { cmd } => {
-                // When executing a command, the terminal is clean
-                file_content.push_str(STATUS_CLEAN);
-                if skip_execution {
-                    // Shell can execute; tell it to run this command
-                    file_content.push_str(ACTION_EXECUTE);
-                    file_content.push_str(cmd);
-                } else {
-                    // Shell cannot execute; intelli-shell ran it
-                    file_content.push_str(ACTION_EXECUTED);
-                    // No command content is needed
-                }
-            }
-            ProcessOutput::Output(info) => {
-                // Determine status based on stderr
-                if info.stderr.is_some() {
-                    file_content.push_str(STATUS_DIRTY);
-                } else {
-                    file_content.push_str(STATUS_CLEAN);
-                }
-                // If there's content for the buffer, add the REPLACE action
-                if let Some(cmd) = &info.fileout {
-                    file_content.push_str(ACTION_REPLACE);
-                    file_content.push_str(cmd);
-                }
-            }
-        }
-        // Remove trailing newline to keep the file clean
-        let content = file_content.trim_end_matches('\n');
-
-        tracing::info!("[fileout]\n{content}");
-        let path_output = Path::new(&path_str);
-        if let Some(parent) = path_output.parent() {
-            fs::create_dir_all(parent)
-                .wrap_err_with(|| format!("Failed to create parent directories for: {}", parent.display()))?;
-        }
-        fs::write(path_output, content).wrap_err_with(|| format!("Failed to write to fileout path: {path_str}"))?;
+        write_file_output(&output, path_str, skip_execution)?;
     }
 
     // Handle the output based on its variant
@@ -356,38 +294,6 @@ async fn handle_output(
     }
 
     Ok(())
-}
-
-/// Determines whether to use color for a given output stream.
-///
-/// Precedence:
-/// 1. `NO_COLOR` environment variable (if set to any value, disables color)
-/// 2. `CLICOLOR_FORCE` environment variable (if set and not "0", forces color)
-/// 3. `CLICOLOR` environment variable (if set to "0", disables color)
-/// 4. `stream_is_tty` (default if not overridden by env vars)
-fn should_use_color(stream_is_tty: bool) -> bool {
-    // 1. NO_COLOR environment variable (takes highest precedence)
-    if env::var("NO_COLOR").is_ok() {
-        return false;
-    }
-
-    // 2. CLICOLOR_FORCE environment variable
-    if let Ok(force_val) = env::var("CLICOLOR_FORCE")
-        && !force_val.is_empty()
-        && force_val != "0"
-    {
-        return true;
-    }
-
-    // 3. CLICOLOR environment variable
-    if let Ok(clicolor_val) = env::var("CLICOLOR")
-        && clicolor_val == "0"
-    {
-        return false;
-    }
-
-    // 4. TTY status (default if no strong opinions from env vars)
-    stream_is_tty
 }
 
 /// Escapes a formatted hotkey string so that it can be safely injected into the respective shell's

@@ -1,3 +1,5 @@
+use super::TargetScope;
+
 /// Type to represent a variable value
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
@@ -10,6 +12,8 @@ pub struct VariableValue {
     pub flat_variable: String,
     /// The variable value
     pub value: String,
+    /// The target execution scope (local or remote)
+    pub scope: TargetScope,
 }
 
 impl VariableValue {
@@ -18,12 +22,14 @@ impl VariableValue {
         flat_root_cmd: impl Into<String>,
         flat_variable_name: impl Into<String>,
         value: impl Into<String>,
+        scope: TargetScope,
     ) -> Self {
         Self {
             id: None,
             flat_root_cmd: flat_root_cmd.into(),
             flat_variable: flat_variable_name.into(),
             value: value.into(),
+            scope,
         }
     }
 }
@@ -41,6 +47,7 @@ pub enum VariableSuggestion {
     Environment {
         env_var_name: String,
         value: Option<String>,
+        formatted: Option<String>,
     },
     /// Suggestion for an already-stored value
     Existing(VariableValue),

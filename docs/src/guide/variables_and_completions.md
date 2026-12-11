@@ -8,7 +8,7 @@ how to supercharge them with dynamic completions.
 
 The basic _`{{variable}}`_ syntax is straightforward, but you can add more intelligence and control to your templates.
 
-> **Note**: While _`{{...}}`_ is the primary syntax for variables, _`<...>`_ is also accepted for compatibility when
+> 📝 **Note**: While _`{{...}}`_ is the primary syntax for variables, _`<...>`_ is also accepted for compatibility when
 > replacing labels or importing commands from other systems.
 
 ### Secret Variables
@@ -79,8 +79,8 @@ This means:
   suggestions, which is usually what you want. The same applies if you use `{{image|container}}` and `{{image}}`;
   suggestions for `image` will be shared.
 
-- **Separate Suggestions**: To keep suggestions separate, use different variable names. For example, you can have two SSH
-  commands with different suggestion lists by using `ssh {{prod_server}}` and `ssh {{staging_server}}`.
+- **Separate Suggestions**: To keep suggestions separate, use different variable names. For example, you can have two
+  SSH commands with different suggestion lists by using `ssh {{prod_server}}` and `ssh {{staging_server}}`.
 
 This system gives you fine-grained control over which commands share suggestion histories, helping you keep different
 contexts neatly organized.
@@ -151,19 +151,21 @@ You can achieve this with two completions:
 1. **Namespace Completion**: First, create a completion to list all available namespaces.
 
     ```sh
-    intelli-shell completion new --command kubectl namespace "kubectl get ns --no-headers -o custom-columns=':.metadata.name'"
+    intelli-shell completion new --command kubectl namespace \
+        "kubectl get ns --no-headers -o custom-columns=':.metadata.name'"
     ```
 
-2. **Context-Aware Pod Completion**: Next, create a completion for pods that uses the `{{namespace}}` variable within its
-    own command.
+2. **Context-Aware Pod Completion**: Next, create a completion for pods that uses the `{{namespace}}` variable within
+    its own command.
 
     ```sh
-    intelli-shell completion new --command kubectl pod "kubectl get pods {{-n {{namespace}}}} --no-headers -o custom-columns=':.metadata.name'"
+    intelli-shell completion new --command kubectl pod \
+        "kubectl get pods {{-n {{namespace}}}} --no-headers -o custom-columns=':.metadata.name'"
     ```
 
 Now, when you use the `kubectl logs` template, IntelliShell first prompts for the `namespace`. Once you select one, it
-substitutes that value into the pod completion's command, running `kubectl get pods -n <selected-namespace> ...` to get a
-list of pods only from that specific namespace.
+substitutes that value into the pod completion's command, running `kubectl get pods -n <selected-namespace> ...` to
+get a list of pods only from that specific namespace.
 
 ---
 

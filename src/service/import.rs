@@ -139,6 +139,9 @@ impl IntelliShellService {
         ai: bool,
         cancellation_token: CancellationToken,
     ) -> Result<ImportExportStream> {
+        if self.is_remote() {
+            return Err(UserFacingError::StdinUnsupported.into());
+        }
         if let Some(ref filter) = filter {
             tracing::info!(ai, "Importing commands matching `{filter}` from stdin");
         } else {

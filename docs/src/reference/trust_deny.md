@@ -16,7 +16,8 @@ intelli-shell trust deny [PATH]
 
 - **`PATH`** Target workspace directory or `.intellishell` path.
 
-  If omitted, it defaults to the current working directory.
+  Supports local paths as well as remote workspace URIs (for example, `ssh://[user@]host[:port]/...`). If omitted, it
+  defaults to the current working directory.
 
 ## Examples
 

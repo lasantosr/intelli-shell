@@ -1,4 +1,3 @@
-use color_eyre::Result;
 use crossterm::style::{Attribute, Stylize};
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
@@ -6,7 +5,7 @@ use tracing::instrument;
 use crate::{
     cli::ChangelogProcess,
     config::Config,
-    errors::AppError,
+    errors::Result,
     format_error,
     process::{Process, ProcessOutput},
     service::{CURRENT_VERSION, IntelliShellService},
@@ -36,13 +35,7 @@ impl Process for ChangelogProcess {
         }
 
         // Retrieve stored releases
-        let all_releases = match service.get_or_fetch_releases(false, cancellation_token).await {
-            Ok(r) => r,
-            Err(AppError::UserFacing(err)) => {
-                return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")));
-            }
-            Err(AppError::Unexpected(report)) => return Err(report),
-        };
+        let all_releases = service.get_or_fetch_releases(false, cancellation_token).await?;
 
         // Check 'to' version existence
         if let Some(ref to) = self.to

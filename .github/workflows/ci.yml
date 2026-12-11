@@ -2,38 +2,44 @@ name: CI
 
 on:
   pull_request:
-    branches: 
-    - main
+    branches:
+      - main
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Install latest nightly
-      uses: actions-rs/toolchain@v1
-      with:
+      - uses: actions/checkout@v4
+
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
           toolchain: nightly
           components: rustfmt
 
-    - name: Check the code formatting with rustfmt
-      run: cargo +nightly fmt -- --check
+      - name: Check the code formatting with rustfmt
+        run: cargo +nightly fmt -- --check
 
-    - name: Install latest stable
-      uses: actions-rs/toolchain@v1
-      with:
+      - name: Install latest stable
+        uses: actions-rs/toolchain@v1
+        with:
           toolchain: stable
           default: true
           components: clippy
 
-    - name: Ensure there are no warnings with Clippy
-      run: cargo clippy --all-features -- -Dwarnings
-    
-    - name: Run tests
-      run: cargo test --all-features
+      - name: Ensure there are no warnings with Clippy
+        run: cargo clippy --all-features -- -Dwarnings
+
+      - name: Install target shells and SSH dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server zsh fish dash busybox
+
+      - name: Run tests
+        env:
+          INTELLI_REQUIRE_ALL_SHELLS: 1
+        run: cargo test --all-features

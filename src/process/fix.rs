@@ -8,8 +8,7 @@ use crate::{
     ai::CommandFix,
     cli::CommandFixProcess,
     config::Config,
-    errors::AppError,
-    format_error,
+    errors::Result,
     service::{AiFixProgress, IntelliShellService},
     widgets::spinner_progress_style,
 };
@@ -20,7 +19,7 @@ impl Process for CommandFixProcess {
         config: Config,
         service: IntelliShellService,
         cancellation_token: CancellationToken,
-    ) -> color_eyre::Result<ProcessOutput> {
+    ) -> Result<ProcessOutput> {
         // Setup the progress bar
         let pb = ProgressBar::new_spinner();
         pb.set_style(spinner_progress_style()?);
@@ -46,14 +45,14 @@ impl Process for CommandFixProcess {
         pb.finish_and_clear();
 
         // Handle the result
-        match res {
-            Ok(None) => Ok(ProcessOutput::success()),
-            Ok(Some(CommandFix {
+        match res? {
+            None => Ok(ProcessOutput::success()),
+            Some(CommandFix {
                 summary,
                 diagnosis,
                 proposal,
                 fixed_command,
-            })) => {
+            }) => {
                 let mut msg = format!(
                     r"🧠 IntelliShell Diagnosis
 
@@ -73,8 +72,6 @@ impl Process for CommandFixProcess {
                 }
                 Ok(out.stderr(msg))
             }
-            Err(AppError::UserFacing(err)) => Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}"))),
-            Err(AppError::Unexpected(report)) => Err(report),
         }
     }
 }

@@ -11,7 +11,7 @@ use strum::VariantArray;
 use crate::{
     config::{SearchCommandTuning, SearchCommandsTextTuning},
     errors::{Result, UserFacingError},
-    model::{SearchCommandsFilter, SearchMode},
+    model::{SearchCommandsFilter, SearchMode, TargetScope},
     utils::{FuzzyMatch, FuzzyTerm, FuzzyTermKind, flatten_str, parse_fuzzy_query},
 };
 
@@ -113,6 +113,7 @@ pub fn query_find_commands(
     working_path: impl Into<String>,
     tuning: &SearchCommandTuning,
     workspace_tables_loaded: bool,
+    target_scope: &TargetScope,
 ) -> Result<SelectStatement> {
     let cleaned_filter = filter.cleaned();
     let working_path = working_path.into();
@@ -135,20 +136,15 @@ pub fn query_find_commands(
     let u = "u";
     let path_relevance = Expr::case(Expr::col((u, CommandUsage::Path)).eq(&working_path), tuning.path.exact)
         .case(
-            Expr::cust_with_exprs(
-                "? LIKE ? || '/%'",
-                vec![Expr::val(&working_path), Expr::col((u, CommandUsage::Path))],
-            ),
+            path_is_ancestor_expr(Expr::col((u, CommandUsage::Path)), Expr::val(&working_path)),
             tuning.path.ancestor,
         )
         .case(
-            Expr::cust_with_exprs(
-                "? LIKE ? || '/%'",
-                vec![Expr::col((u, CommandUsage::Path)), Expr::val(&working_path)],
-            ),
+            path_is_ancestor_expr(Expr::val(&working_path), Expr::col((u, CommandUsage::Path))),
             tuning.path.descendant,
         )
         .finally(tuning.path.unrelated);
+    let scope_key = target_scope.as_storage_key();
     let usage_query = Query::select()
         .expr(Expr::col((c, Command::Rowid)))
         .expr_as(
@@ -167,7 +163,9 @@ pub fn query_find_commands(
             JoinType::LeftJoin,
             CommandUsage::Table,
             u,
-            Expr::col((c, Command::Id)).eq(Expr::col((u, CommandUsage::CommandId))),
+            Expr::col((c, Command::Id))
+                .eq(Expr::col((u, CommandUsage::CommandId)))
+                .and(Expr::col((u, CommandUsage::Scope)).eq(scope_key)),
         )
         .group_by_col((c, Command::Rowid))
         .take();
@@ -991,6 +989,26 @@ fn query_commands_auto(
     }
 }
 
+/// Builds a SQLite expression that checks whether `parent` is a strict path ancestor of `child`
+/// for both Unix (`/`) and Windows (`\`) paths (assuming `parent != child`).
+///
+/// Uses `length`/`substr` instead of `LIKE` so path characters like `%` and `_` are matched
+/// literally, and handles root paths (`/` and `C:\`) that already end with a separator.
+fn path_is_ancestor_expr(parent: Expr, child: Expr) -> Expr {
+    Expr::cust_with_exprs(
+        r"(length(?) > 0 AND substr(?, 1, length(?)) = ? AND (substr(?, -1) IN ('/', '\') OR substr(?, length(?) + 1, 1) IN ('/', '\')))",
+        vec![
+            parent.clone(),
+            child.clone(),
+            parent.clone(),
+            parent.clone(),
+            parent.clone(),
+            child,
+            parent,
+        ],
+    )
+}
+
 /// Helper function to escape FTS queries by wrapping them in double quotes and escaping inside double quotes
 fn escape_fts(query: &str) -> String {
     format!("\"{}\"", query.replace("\"", "\"\""))
@@ -1131,6 +1149,7 @@ pub enum CommandUsage {
     CommandId,
     Path,
     UsageCount,
+    Scope,
 }
 
 #[derive(Copy, Clone, Iden)]

@@ -1,12 +1,9 @@
-use std::path::Path;
-
-use color_eyre::Result;
 use tokio_util::sync::CancellationToken;
 
 use super::{Process, ProcessOutput};
 use crate::{
-    cli::TrustResetProcess, config::Config, errors::AppError, format_error, format_msg, service::IntelliShellService,
-    utils::config_auto_trust_warning,
+    cli::TrustResetProcess, config::Config, errors::Result, format_msg, service::IntelliShellService,
+    utils::config_auto_trust_warning_for_target,
 };
 
 impl Process for TrustResetProcess {
@@ -17,41 +14,35 @@ impl Process for TrustResetProcess {
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
         if self.all {
-            match service.trust_reset_all().await {
-                Ok(count) => Ok(ProcessOutput::success()
-                    .stderr(format_msg!(config.theme, "Reset {count} workspace trust entry(ies)"))),
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
-            }
+            let count = service.trust_reset_all().await?;
+            Ok(ProcessOutput::success().stderr(format_msg!(config.theme, "Reset {count} workspace trust entry(ies)")))
         } else {
-            match service.trust_reset_path(self.path).await {
-                Ok((path, count)) => {
-                    let mut msg = if count == 0 {
-                        format_msg!(
-                            config.theme,
-                            "No stored trust entry found for {}",
-                            config.theme.secondary.apply(&path)
-                        )
-                    } else {
-                        format_msg!(
-                            config.theme,
-                            "Reset trust state for {}",
-                            config.theme.secondary.apply(&path)
-                        )
-                    };
-                    if let Some(warn) = config_auto_trust_warning(&config, Path::new(&path)) {
-                        msg.push('\n');
-                        msg.push_str(&warn);
-                    }
-                    Ok(ProcessOutput::success().stderr(msg))
-                }
-                Err(AppError::UserFacing(err)) => {
-                    Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")))
-                }
-                Err(AppError::Unexpected(report)) => Err(report),
+            let (path, count) = service.trust_reset_path(self.path).await?;
+            let mut msg = if count == 0 {
+                format_msg!(
+                    config.theme,
+                    "No stored trust entry found for {}",
+                    config.theme.secondary.apply(&path)
+                )
+            } else {
+                format_msg!(
+                    config.theme,
+                    "Reset trust state for {}",
+                    config.theme.secondary.apply(&path)
+                )
+            };
+            let remote_ctx = service.remote_context();
+            if let Some(warn) = config_auto_trust_warning_for_target(
+                &config,
+                &path,
+                remote_ctx.and_then(|c| c.home()),
+                remote_ctx.and_then(|c| c.user()),
+                remote_ctx.is_some_and(|c| c.os_info() == "Windows"),
+            ) {
+                msg.push('\n');
+                msg.push_str(&warn);
             }
+            Ok(ProcessOutput::success().stderr(msg))
         }
     }
 }

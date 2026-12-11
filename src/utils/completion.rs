@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::{
     Stream,
@@ -14,7 +20,12 @@ use crate::{
     utils::{COMMAND_VARIABLE_REGEX, decode_output, flatten_variable_name, prepare_command_execution},
 };
 
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Type alias for asynchronous callback executing a command provider.
+pub type CommandExecutor = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync,
+>;
 
 /// Fetches suggestions from variable completions by executing their commands
 ///
@@ -23,15 +34,30 @@ pub async fn resolve_completions(
     completions: Vec<VariableCompletion>,
     context: BTreeMap<String, String>,
 ) -> impl Stream<Item = (f64, Result<Vec<String>, String>)> {
+    resolve_completions_with_executor(completions, context, None).await
+}
+
+/// Fetches suggestions from variable completions by executing their commands.
+///
+/// If `command_executor` is provided, completion commands will be executed via it
+/// (e.g. over an established remote session or custom executor).
+/// Returns a stream where each item is a tuple of (score_boost, result).
+pub async fn resolve_completions_with_executor(
+    completions: Vec<VariableCompletion>,
+    context: BTreeMap<String, String>,
+    command_executor: Option<CommandExecutor>,
+) -> impl Stream<Item = (f64, Result<Vec<String>, String>)> {
     let context = Arc::new(context);
     let num_completions = completions.len();
 
     stream::iter(completions.into_iter().enumerate())
         .map(move |(ix, completion)| {
             let context = context.clone();
+            let command_executor = command_executor.clone();
             let score_boost = (num_completions - 1 - ix) as f64;
             async move {
-                let result = resolve_completion(&completion, Some(context)).await;
+                let result =
+                    resolve_completion_with_executor(&completion, Some(context), command_executor.as_ref()).await;
                 (score_boost, result)
             }
         })
@@ -43,6 +69,16 @@ pub async fn resolve_completions(
 pub async fn resolve_completion(
     completion: &VariableCompletion,
     context: Option<Arc<BTreeMap<String, String>>>,
+) -> Result<Vec<String>, String> {
+    resolve_completion_with_executor(completion, context, None).await
+}
+
+/// Fetches suggestions from a variable completion by executing its provider command (with optional command executor)
+#[instrument(skip_all)]
+pub async fn resolve_completion_with_executor(
+    completion: &VariableCompletion,
+    context: Option<Arc<BTreeMap<String, String>>>,
+    command_executor: Option<&CommandExecutor>,
 ) -> Result<Vec<String>, String> {
     // Resolve the command based on the context
     let command = resolve_suggestions_provider(&completion.suggestions_provider, context.as_deref());
@@ -58,6 +94,22 @@ pub async fn resolve_completion(
             completion.flat_variable,
             completion.flat_root_cmd
         );
+    }
+
+    if let Some(executor) = command_executor {
+        tracing::debug!("Executing dynamic completion: '{command}'");
+        return match executor(command).await {
+            Ok(stdout) => {
+                let suggestions = stdout
+                    .lines()
+                    .map(String::from)
+                    .filter(|s| !s.trim().is_empty())
+                    .collect::<Vec<_>>();
+                tracing::debug!("Resolved {} dynamic suggestions", suggestions.len());
+                Ok(suggestions)
+            }
+            Err(err) => Err(err),
+        };
     }
 
     let mut cmd = match prepare_command_execution(&command, false, false) {
@@ -334,5 +386,15 @@ mod tests {
             }
         }
         (suggestions, errors)
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn test_remote_command_timeout_exceeds_completion_timeout() {
+        use crate::remote::transport::REMOTE_COMMAND_TIMEOUT;
+        assert!(
+            REMOTE_COMMAND_TIMEOUT >= COMMAND_TIMEOUT,
+            "Remote command execution timeout must be at least the dynamic completion timeout"
+        );
     }
 }

@@ -13,7 +13,8 @@ intelli-shell trust allow [OPTIONS] [PATH]
 
 - **`PATH`** Target workspace directory or `.intellishell` path.
 
-  If omitted, it defaults to the current working directory.
+  Supports local paths as well as remote workspace URIs (for example, `ssh://[user@]host[:port]/...`). If omitted, it
+  defaults to the current working directory (or the active remote directory when run inside a remote session).
 
 ## Options
 
@@ -48,4 +49,10 @@ Use `--file` when you want to approve only the current set of dynamic completion
 ```sh
 intelli-shell trust allow --file
 intelli-shell trust allow --file ~/repos/my-project
+```
+
+### Trust a remote workspace folder
+
+```sh
+intelli-shell trust allow ssh://alice@prod/opt/my-service
 ```

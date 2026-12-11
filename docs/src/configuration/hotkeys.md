@@ -1,7 +1,7 @@
 # Shell Hotkeys
 
 Shell hotkeys are keyboard shortcuts that trigger IntelliShell features directly from your shell command line (e.g.,
-Bash, Zsh, Fish, Nushell, PowerShell).
+Bash, Zsh, Fish, Nushell, PowerShell) or within an interactive remote REPL session.
 
 Unlike [**Key Bindings**](./keybindings.md), which control navigation and editing *inside* the Terminal User Interface
 (TUI) once it is open, shell hotkeys determine how you launch IntelliShell without leaving your prompt.
@@ -28,7 +28,7 @@ You can customize these hotkeys in the `[hotkeys]` block of your `config.toml`:
 ### Syntax and Validation Rules
 
 To ensure hotkeys can be translated reliably across all supported shell line editors (Readline, ZLE, Fish, Reedline,
-PSReadLine):
+PSReadLine) and remote SSH sessions:
 
 - **Single combination**: Hotkeys must be specified as a single string (not a list/array).
 - **Supported modifiers**: Hotkeys must use either `ctrl` or `alt` combined with a single ASCII character or `space`
@@ -44,6 +44,9 @@ If you update hotkeys in your `config.toml`:
 
 1. Save your changes to `config.toml`.
 2. Reload your shell profile (e.g., `source ~/.bashrc` or `source ~/.zshrc`) or open a new terminal session.
+
+When using [**Remote Sessions**](../guide/remote_sessions.md) (such as `intelli-shell ssh <host>`), the hotkeys are read
+automatically from your local configuration and active immediately.
 
 ## Environment Variable Overrides
 

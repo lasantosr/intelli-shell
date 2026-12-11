@@ -6,8 +6,8 @@ different methods you can use to add commands, from a single bookmark to importi
 
 ## Manually
 
-The most direct way to add commands is by creating them yourself. This can be done on the fly as you work or by preparing
-a file for bulk import.
+The most direct way to add commands is by creating them yourself. This can be done on the fly as you work or by
+preparing a file for bulk import.
 
 - **One Command at a Time**
 
@@ -60,8 +60,9 @@ library of commands.
 
 ## From a Community Gist
 
-You can tap into the collective knowledge of the community by importing command collections from [public Gists](https://gist.github.com/search?q=intellishell+commands).
-This is a great way to share and discover workflows for specific tools.
+You can tap into the collective knowledge of the community by importing command collections from
+[public Gists](https://gist.github.com/search?q=intellishell+commands). This is a great way to share and discover
+workflows for specific tools.
 
 ```sh
 # Interactively import all commands from a Gist, allowing to discard or edit before importing

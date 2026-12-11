@@ -70,8 +70,8 @@ intelli-shell export --gist 1a2b3c4d5e6f7g8h9i0j
 
 ### Export a Subset of Commands
 
-Use `--filter` to export only the commands you need. This example exports commands tagged with `#gcp` (and any completion
-applicable to those commands) to standard output.
+Use `--filter` to export only the commands you need. This example exports commands tagged with `#gcp` (and any
+completion applicable to those commands) to standard output.
 
 ```sh
 intelli-shell export --filter "#gcp"

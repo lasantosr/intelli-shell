@@ -1,5 +1,4 @@
 use chrono::Local;
-use color_eyre::Result;
 use crossterm::style::{Attribute, Color, ContentStyle};
 use tokio_util::sync::CancellationToken;
 
@@ -7,8 +6,7 @@ use super::{Process, ProcessOutput};
 use crate::{
     cli::TrustListProcess,
     config::{Config, Theme},
-    errors::AppError,
-    format_error,
+    errors::Result,
     model::{WorkspaceTrustKind, WorkspaceTrustRecord},
     service::IntelliShellService,
 };
@@ -20,13 +18,7 @@ impl Process for TrustListProcess {
         service: IntelliShellService,
         _cancellation_token: CancellationToken,
     ) -> Result<ProcessOutput> {
-        let mut records = match service.list_workspace_trust().await {
-            Ok(records) => records,
-            Err(AppError::UserFacing(err)) => {
-                return Ok(ProcessOutput::fail().stderr(format_error!(config.theme, "{err}")));
-            }
-            Err(AppError::Unexpected(report)) => return Err(report),
-        };
+        let mut records = service.list_workspace_trust().await?;
         sort_trust_records(&mut records);
 
         let styles = TrustListStyles::new(&config.theme);
