@@ -177,5 +177,5 @@ information before sending the request to the AI:
   `fix` prompt
 
 You can view the well-tuned default prompts in the
-[`default_config.toml`](https://github.com/lasantosr/intelli-shell/blob/v3.5.0/default_config.toml#L469) file to use as
+[`default_config.toml`](https://github.com/lasantosr/intelli-shell/blob/v4.0.0/default_config.toml#L469) file to use as
 a starting point for your own customizations.
